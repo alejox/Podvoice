@@ -1,0 +1,9 @@
+# Generados por XcodeGen / Xcode / SwiftPM
+Podcam.xcodeproj/
+iOS/Info.plist
+Mac/Info.plist
+CameraExtension/Info.plist
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/

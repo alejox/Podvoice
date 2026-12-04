@@ -1,0 +1,105 @@
+# Proyecto Xcode generado con XcodeGen:  brew install xcodegen && xcodegen
+# Antes de firmar, pon tu Team ID de Apple Developer en DEVELOPMENT_TEAM.
+name: Podcam
+options:
+  bundleIdPrefix: com.podvoice
+  deploymentTarget:
+    iOS: "16.0"
+    macOS: "13.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+    CODE_SIGN_STYLE: Automatic
+packages:
+  PodcamKit:
+    path: PodcamKit
+targets:
+  PodcamiOS:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - iOS
+      - path: Resources/iOS.xcassets
+    dependencies:
+      - package: PodcamKit
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Podcam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationLandscapeRight]
+        NSCameraUsageDescription: Podcam envia la imagen de la camara a tu computador para usarla como webcam.
+        NSMicrophoneUsageDescription: Podcam envia el audio del microfono a tu computador junto con el video.
+        NSLocalNetworkUsageDescription: Podcam usa la red local para que tu computador encuentre el iPhone y reciba el video.
+        NSBonjourServices: [_podcam._tcp]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.podvoice.podcam
+        PRODUCT_NAME: Podcam
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  PodcamMac:
+    type: application
+    platform: macOS
+    scheme: {}
+    sources:
+      - Mac
+      - path: Resources/Mac.xcassets
+    dependencies:
+      - package: PodcamKit
+      - target: PodcamCameraExtension
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Library/SystemExtensions
+    entitlements:
+      path: Mac/Podcam.entitlements
+    info:
+      path: Mac/Info.plist
+      properties:
+        CFBundleDisplayName: Podcam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.video
+        NSLocalNetworkUsageDescription: Podcam busca tu celular en la red local para recibir el video.
+        NSBonjourServices: [_podcam._tcp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.podvoice.podcam.mac
+        PRODUCT_NAME: Podcam
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_HARDENED_RUNTIME: YES
+
+  PodcamCameraExtension:
+    type: system-extension
+    platform: macOS
+    sources: [CameraExtension]
+    entitlements:
+      path: CameraExtension/CameraExtension.entitlements
+    info:
+      path: CameraExtension/Info.plist
+      properties:
+        CFBundleDisplayName: Podcam Camera
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSSystemExtensionUsageDescription: Crea la camara virtual "Podcam" con el video de tu celular.
+        CMIOExtension:
+          CMIOExtensionMachServiceName: $(TeamIdentifierPrefix)com.podvoice.podcam.mac.camera
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.podvoice.podcam.mac.camera
+        PRODUCT_NAME: com.podvoice.podcam.mac.camera
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES

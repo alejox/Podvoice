@@ -54,7 +54,7 @@ PC_API int32_t pc_test_capture(const wchar_t* name, int32_t timeoutMs, int32_t* 
     HRESULT hr = d.Enumerate();
     if (FAILED(hr)) return hr;
     for (UINT32 i = 0; i < d.count; i++) {
-        if (d.Name(i) != name) continue;
+        if (d.Name(i).rfind(name, 0) != 0) continue;  // Windows anade " (Windows Virtual Camera)"
         ComPtr<IMFMediaSource> source;
         hr = d.list[i]->ActivateObject(IID_PPV_ARGS(&source));
         if (FAILED(hr)) return hr;

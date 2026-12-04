@@ -72,7 +72,7 @@ static unsafe int Vcam()
             while (!cts.IsCancellationRequested) { Push(frame); Thread.Sleep(33); }
         });
         pusher.Start();
-        hr = Native.pc_test_capture("Podcam", 15000, out int w, out int h, out int y);
+        hr = Native.pc_test_capture("Podcam", 8000, out int w, out int h, out int y);
         cts.Cancel();
         pusher.Join();
         Console.WriteLine($"captura -> {Native.Hr(hr)} {w}x{h} Y central {y}");

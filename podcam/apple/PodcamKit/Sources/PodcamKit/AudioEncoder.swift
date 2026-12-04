@@ -2,12 +2,13 @@ import AVFoundation
 import Foundation
 
 /// PCM del microfono -> AAC-LC (frames de 1024 muestras) con AVAudioConverter.
-final class AudioEncoder {
+public final class AudioEncoder {
+    public init() {}
     /// (frame AAC crudo, PTS en microsegundos)
-    var onEncoded: ((Data, Int64) -> Void)?
+    public var onEncoded: ((Data, Int64) -> Void)?
     /// (frecuencia, canales) cuando cambia el formato de entrada
-    var onFormat: ((Int, Int) -> Void)?
-    var muted = false
+    public var onFormat: ((Int, Int) -> Void)?
+    public var muted = false
 
     private var converter: AVAudioConverter?
     private var inFormat: AVAudioFormat?
@@ -17,19 +18,26 @@ final class AudioEncoder {
     private var packetsOut: Int64 = 0
     private static let encoderDelay: Int64 = 2112  // muestras de "priming" del codificador AAC de Apple
 
-    func encode(_ sb: CMSampleBuffer) {
+    /// Muestras de captura (iOS: AVCaptureAudioDataOutput).
+    public func encode(_ sb: CMSampleBuffer) {
         guard let fd = CMSampleBufferGetFormatDescription(sb) else { return }
         let fmt = AVAudioFormat(cmAudioFormatDescription: fd)
-        if converter == nil || inFormat != fmt {
-            setup(fmt)
-            firstPtsUs = Int64(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) * 1_000_000)
-            packetsOut = 0
-        }
         let frames = AVAudioFrameCount(CMSampleBufferGetNumSamples(sb))
         guard frames > 0, let pcm = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frames) else { return }
         pcm.frameLength = frames
         guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sb, at: 0, frameCount: Int32(frames),
                                                            into: pcm.mutableAudioBufferList) == noErr else { return }
+        encode(pcm, ptsUs: Int64(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb)) * 1_000_000))
+    }
+
+    /// PCM con su PTS (en microsegundos) del primer frame.
+    public func encode(_ pcm: AVAudioPCMBuffer, ptsUs: Int64) {
+        let fmt = pcm.format
+        if converter == nil || inFormat != fmt {
+            setup(fmt)
+            firstPtsUs = ptsUs
+            packetsOut = 0
+        }
         if muted {
             for buf in UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList) {
                 if let p = buf.mData { memset(p, 0, Int(buf.mDataByteSize)) }

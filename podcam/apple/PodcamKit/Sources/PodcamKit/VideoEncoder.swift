@@ -1,17 +1,17 @@
 import CoreMedia
 import Foundation
-import PodcamKit
 import VideoToolbox
 
 /// H.264 por hardware (VideoToolbox), en tiempo real y sin B-frames.
-final class VideoEncoder {
+public final class VideoEncoder {
+    public init() {}
     /// (AU en Annex B, PTS en microsegundos, keyframe, SPS+PPS en Annex B si es keyframe)
-    var onEncoded: ((Data, Int64, Bool, Data?) -> Void)?
+    public var onEncoded: ((Data, Int64, Bool, Data?) -> Void)?
     private var session: VTCompressionSession?
     private var forceKey = false
     private let lock = NSLock()
 
-    func configure(width: Int32, height: Int32, fps: Int, bitrate: Int) {
+    public func configure(width: Int32, height: Int32, fps: Int, bitrate: Int) {
         invalidate()
         var s: VTCompressionSession?
         let status = VTCompressionSessionCreate(allocator: nil, width: width, height: height,
@@ -32,9 +32,9 @@ final class VideoEncoder {
         lock.lock(); session = s; lock.unlock()
     }
 
-    func requestKeyFrame() { lock.lock(); forceKey = true; lock.unlock() }
+    public func requestKeyFrame() { lock.lock(); forceKey = true; lock.unlock() }
 
-    func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
+    public func encode(_ pixelBuffer: CVPixelBuffer, pts: CMTime) {
         lock.lock()
         let s = session
         let key = forceKey
@@ -49,7 +49,7 @@ final class VideoEncoder {
         }
     }
 
-    func invalidate() {
+    public func invalidate() {
         lock.lock(); let s = session; session = nil; lock.unlock()
         if let s {
             VTCompressionSessionCompleteFrames(s, untilPresentationTimeStamp: .invalid)

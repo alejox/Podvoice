@@ -16,11 +16,14 @@ jobs:
         run: brew install xcodegen ffmpeg
       - name: PodcamKit (tests)
         working-directory: podcam/apple/PodcamKit
-        run: PODCAM_TS_OUT="$RUNNER_TEMP/swift.ts" swift test
+        run: PODCAM_TS_OUT="$RUNNER_TEMP/swift.ts" PODCAM_E2E_OUT="$RUNNER_TEMP/e2e.ts" swift test
       - name: Validar MPEG-TS del muxer Swift con ffprobe
         run: |
           ffprobe -v error -count_frames -show_entries stream=codec_name,width,height,nb_read_frames -of compact "$RUNNER_TEMP/swift.ts"
           ffmpeg -v error -xerror -i "$RUNNER_TEMP/swift.ts" -f null - && echo "decodifica sin errores"
+          echo "--- codificado con VideoToolbox/AVAudioConverter (como el iPhone):"
+          ffprobe -v error -count_frames -show_entries stream=codec_name,profile,width,height,nb_read_frames,sample_rate -of compact "$RUNNER_TEMP/e2e.ts"
+          ffmpeg -v error -xerror -i "$RUNNER_TEMP/e2e.ts" -f null - && echo "e2e decodifica sin errores"
       - name: Generar proyecto Xcode
         run: xcodegen
       - name: Compilar app iOS

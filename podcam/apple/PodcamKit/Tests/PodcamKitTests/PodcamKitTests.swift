@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreVideo
 import XCTest
 @testable import PodcamKit
 
@@ -100,5 +102,78 @@ final class PodcamKitTests: XCTestCase {
     func testADTSConfig() {
         XCTAssertEqual(ADTS.audioSpecificConfig(sampleRate: 48000, channels: 1), Data([0x11, 0x88]))
         XCTAssertEqual(ADTS.audioSpecificConfig(sampleRate: 44100, channels: 2), Data([0x12, 0x10]))
+    }
+
+    /// Cadena completa: codificar como el iPhone -> MPEG-TS -> demux + decodificar como el Mac.
+    func testEncodeMuxDemuxDecode() throws {
+        let venc = VideoEncoder(), aenc = AudioEncoder(), mux = TSMuxer()
+        var stream = Data()
+        let lock = NSLock()
+        venc.onEncoded = { au, pts, key, params in
+            lock.lock(); defer { lock.unlock() }
+            if let params { mux.setVideoConfig(params) }
+            stream.append(mux.muxVideo(au, ptsUs: pts, keyFrame: key))
+        }
+        aenc.onFormat = { rate, ch in mux.setAudioConfig(sampleRate: rate, channels: ch) }
+        aenc.onEncoded = { aac, pts in lock.lock(); stream.append(mux.muxAudio(aac, ptsUs: pts)); lock.unlock() }
+        venc.configure(width: 1280, height: 720, fps: 30, bitrate: 4_000_000)
+
+        let fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+        let base: Int64 = 1_000_000_000
+        var phase = 0.0
+        for i in 0..<60 {
+            let pts = base + Int64(i) * 33_333
+            venc.encode(try solidFrame(width: 1280, height: 720, r: 200, g: 40, b: 40, stripe: i),
+                        pts: CMTime(value: pts, timescale: 1_000_000))
+            let pcm = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: 1600)!
+            pcm.frameLength = 1600
+            for k in 0..<1600 { pcm.floatChannelData![0][k] = Float(sin(phase) * 0.3); phase += 2 * .pi * 440 / 48000 }
+            aenc.encode(pcm, ptsUs: pts)
+        }
+        venc.invalidate()  // entrega los frames pendientes
+        XCTAssertGreaterThan(stream.count, 10_000)
+        if let path = ProcessInfo.processInfo.environment["PODCAM_E2E_OUT"] { try stream.write(to: URL(fileURLWithPath: path)) }
+
+        let demux = TSDemuxer(), vdec = VideoDecoder(), adec = AACDecoder()
+        var decoded = 0, samples = 0, centerOK = false
+        vdec.onFrame = { pb, _ in
+            lock.lock(); defer { lock.unlock() }
+            decoded += 1
+            XCTAssertEqual(CVPixelBufferGetWidth(pb), VideoDecoder.outputWidth)
+            XCTAssertEqual(CVPixelBufferGetPixelFormatType(pb), kCVPixelFormatType_32BGRA)
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            let row = CVPixelBufferGetBaseAddress(pb)!.advanced(by: CVPixelBufferGetBytesPerRow(pb) * 540)
+                .assumingMemoryBound(to: UInt8.self)
+            let (b, g, r) = (Int(row[1500 * 4]), Int(row[1500 * 4 + 1]), Int(row[1500 * 4 + 2]))
+            if abs(r - 200) < 25 && abs(g - 40) < 25 && abs(b - 40) < 25 { centerOK = true }
+            CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+        }
+        demux.onVideo = { au, pts, _ in vdec.decode(au, ptsUs: pts) }
+        demux.onAudio = { adts, _ in for f in ADTS.frames(adts) { samples += Int(adec.decode(f)?.frameLength ?? 0) } }
+        demux.feed(stream)
+        demux.flush()
+        vdec.flush()
+        XCTAssertGreaterThanOrEqual(decoded, 55)
+        XCTAssertTrue(centerOK, "el color decodificado debe coincidir con el original")
+        XCTAssertGreaterThan(samples, 80_000)
+    }
+
+    private func solidFrame(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8, stripe: Int) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        XCTAssertEqual(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attrs, &pb), kCVReturnSuccess)
+        let buf = try XCTUnwrap(pb)
+        CVPixelBufferLockBaseAddress(buf, [])
+        let stride = CVPixelBufferGetBytesPerRow(buf)
+        let base = CVPixelBufferGetBaseAddress(buf)!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<height {
+            for x in 0..<width {
+                let o = y * stride + x * 4
+                let inStripe = x / 40 == stripe % 32 && y < 100  // algo de movimiento
+                base[o] = inStripe ? 255 : b; base[o + 1] = inStripe ? 255 : g; base[o + 2] = inStripe ? 255 : r; base[o + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buf, [])
+        return buf
     }
 }

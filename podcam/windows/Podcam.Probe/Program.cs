@@ -75,8 +75,8 @@ static unsafe int Vcam()
         hr = Native.pc_test_capture("Podcam", 8000, out int w, out int h, out int y);
         cts.Cancel();
         pusher.Join();
-        Console.WriteLine($"captura -> {Native.Hr(hr)} {w}x{h} Y central {y}");
-        bool ok = hr >= 0 && w == 1920 && h == 1080 && Math.Abs(y - 180) < 12;
+        Console.WriteLine($"captura -> {hr} frames en 8 s ({hr / 8.0:0.#} fps) {w}x{h} Y central {y}");
+        bool ok = hr is >= 150 and <= 300 && w == 1920 && h == 1080 && Math.Abs(y - 180) < 12;
         Console.WriteLine(ok ? "OK" : "FALLO");
         return ok ? 0 : 1;
     }

@@ -134,6 +134,13 @@ IFACEMETHODIMP MediaStream::GetStreamDescriptor(IMFStreamDescriptor** descriptor
 }
 
 IFACEMETHODIMP MediaStream::RequestSample(IUnknown* token) {
+    // Ritmo de 30 fps: el consumidor pide frames tan rapido como se le entregan.
+    LONGLONG now = MFGetSystemTime();
+    LONGLONG due = _nextDue.load();
+    if (due > now) Sleep((DWORD)((due - now) / 10000));
+    now = MFGetSystemTime();
+    _nextDue.store((due > 0 && now - due < kFrameDuration) ? due + kFrameDuration : now + kFrameDuration);
+
     std::lock_guard g(_lock);
     if (_shutdown) return MF_E_SHUTDOWN;
     if (_state != MF_STREAM_STATE_RUNNING) return MF_E_INVALIDREQUEST;

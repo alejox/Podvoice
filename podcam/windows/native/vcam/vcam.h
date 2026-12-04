@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <wrl/implements.h>
 
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -87,6 +88,7 @@ private:
     MF_STREAM_STATE _state = MF_STREAM_STATE_STOPPED;
     GUID _subtype = MFVideoFormat_NV12;
     FrameReader _reader;
+    std::atomic<LONGLONG> _nextDue{0};
     bool _shutdown = false;
 };
 

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>Podcam</AssemblyName>
+    <ApplicationIcon>podcam.ico</ApplicationIcon>
+    <Version>0.1.0</Version>
+    <Product>Podcam</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <ProjectReference Include="..\Podcam.Core\Podcam.Core.csproj" />
+    <Resource Include="podcam.ico" />
+    <!-- DLLs nativas compiladas con CMake (native/build/Release) -->
+    <None Include="..\native\build\Release\podcam_native.dll" Condition="Exists('..\native\build\Release\podcam_native.dll')" CopyToOutputDirectory="PreserveNewest" Link="podcam_native.dll" />
+    <None Include="..\native\build\Release\podcam_vcam.dll" Condition="Exists('..\native\build\Release\podcam_vcam.dll')" CopyToOutputDirectory="PreserveNewest" Link="podcam_vcam.dll" />
+  </ItemGroup>
+</Project>

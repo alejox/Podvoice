@@ -70,3 +70,49 @@ jobs:
         with:
           name: Podcam-android-debug
           path: podcam/android/app/build/outputs/apk/debug/app-debug.apk
+
+  windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: podcam/windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Compilar DLLs nativas (C++ / Media Foundation)
+        run: |
+          cmake -S native -B native/build -A x64
+          cmake --build native/build --config Release
+          Get-ChildItem native/build/Release/*.dll
+      - name: Tests de Podcam.Core
+        run: dotnet test Podcam.Core.Tests -c Release
+      - name: Decodificar stream de Android con Media Foundation
+        run: |
+          dotnet build Podcam.Probe -c Release
+          $probe = Get-ChildItem -Recurse Podcam.Probe/bin/Release -Filter Podcam.Probe.exe | Select-Object -First 1
+          & $probe.FullName decode ../apple/PodcamKit/Tests/PodcamKitTests/Resources/android-sample.ts
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Publicar app
+        run: |
+          dotnet publish Podcam.App -c Release -o publish/Podcam --self-contained true -p:PublishSingleFile=false
+          Copy-Item native/build/Release/*.dll publish/Podcam/
+          Copy-Item ../README.md publish/Podcam/LEEME.md -ErrorAction SilentlyContinue
+          Get-ChildItem publish/Podcam | Select-Object -First 50 Name
+      - name: Camara virtual (registro + captura)
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force C:\ProgramData\Podcam | Out-Null
+          Copy-Item native/build/Release/podcam_vcam.dll C:\ProgramData\Podcam\
+          regsvr32 /s C:\ProgramData\Podcam\podcam_vcam.dll
+          Get-Service FrameServer -ErrorAction SilentlyContinue | Format-Table -AutoSize
+          Start-Service FrameServer -ErrorAction SilentlyContinue
+          $probe = Get-ChildItem -Recurse Podcam.Probe/bin/Release -Filter Podcam.Probe.exe | Select-Object -First 1
+          & $probe.FullName vcam
+          exit $LASTEXITCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Podcam-windows
+          path: podcam/windows/publish/Podcam

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Podcam.App\Native.cs" Link="Native.cs" />
+    <ProjectReference Include="..\Podcam.Core\Podcam.Core.csproj" />
+    <None Include="..\native\build\Release\podcam_native.dll" Condition="Exists('..\native\build\Release\podcam_native.dll')" CopyToOutputDirectory="PreserveNewest" Link="podcam_native.dll" />
+  </ItemGroup>
+</Project>

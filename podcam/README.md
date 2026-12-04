@@ -1,20 +1,55 @@
 # Podcam
 
-Usa la camara y el microfono del celular como fuente de video en el PC (estilo DroidCam),
-por WiFi o USB, en **Windows, macOS y Linux**, sin instalar drivers y sin cuenta de Apple Developer.
+Usa la camara y el microfono del celular como webcam del PC (estilo DroidCam), por **WiFi o USB**.
 
-- **Celular:** app Android nativa, o una pagina web (Android o iPhone) sin instalar nada.
-- **PC:** `podcam.py` (Python, solo libreria estandar) para la pagina web y para conectar la app por USB.
-- **Webcam virtual:** se usa la **Camara Virtual de OBS**, que ya esta firmada en los tres sistemas.
-
-Hay dos formas de usar el celular:
-
-| | App Android nativa (recomendada) | Pagina web (Android o iPhone) |
+| Pieza | Carpeta | Estado |
 |---|---|---|
-| Instalar en el celular | APK `dist/Podcam-0.1.0-debug.apk` | nada, se abre en el navegador |
-| USB | solo el cable (`adb forward`), sin WiFi | necesita WiFi o anclaje USB |
-| Pantalla apagada / otra app | si (servicio en primer plano) | no |
-| En el PC | OBS lo abre directo (Fuente multimedia) | `podcam.py` + Fuente de navegador |
+| App **Android** (Google Play) | `android/` | compila, APK en `dist/` |
+| App **iPhone** (App Store) | `apple/iOS` | compila en CI; falta firmar con tu cuenta de Apple Developer |
+| Cliente **Mac** con camara virtual propia | `apple/Mac` + `apple/CameraExtension` | compila en CI; la extension de camara exige firma Developer ID |
+| Cliente **Windows** con camara virtual propia | `windows/` | compila en CI; camara virtual integrada en Windows 11 |
+| Pagina web + `podcam.py` (alternativa sin instalar nada) | `static/`, `podcam.py` | funciona en Windows, Mac y Linux con OBS |
+
+Todas las apps del celular hablan el mismo protocolo: **MPEG-TS (H.264 + AAC) por TCP en el puerto 4747**
+y se anuncian en la red como `_podcam._tcp` (Bonjour/mDNS). Los clientes de PC encuentran solos los
+celulares de la red y los conectados por cable:
+
+- **Android por USB:** `adb forward tcp:4747 tcp:4747` (el cliente lo hace solo si encuentra `adb`;
+  necesita *Depuracion USB*).
+- **iPhone por USB:** a traves de usbmuxd (en Mac viene con el sistema; en Windows lo instala la app
+  *Dispositivos Apple* o iTunes). No hace falta WiFi.
+
+## Clientes de PC
+
+### Windows (`windows/`)
+
+App WPF (.NET 8) + `podcam_native.dll` (decodifica H.264/AAC con Media Foundation) +
+`podcam_vcam.dll` (camara virtual "Podcam" de Windows 11 via `MFCreateVirtualCamera`, sin drivers).
+
+- Elige el celular en la lista (o escribe su IP), marca **Camara virtual "Podcam"** y eligela en Zoom,
+  Teams, Meet, OBS... La camara existe mientras la app esta abierta.
+- El instalador debe registrar la camara una vez como administrador:
+  `regsvr32 C:\ProgramData\Podcam\podcam_vcam.dll` (la DLL tiene que estar en una carpeta que pueda leer
+  el servicio *Windows Camera Frame Server*, no en la carpeta del usuario).
+- Windows 10 no tiene camara virtual integrada: ahi usa OBS (Fuente multimedia `tcp://IP:4747`).
+- Compilar: `cmake -S native -B native/build -A x64 && cmake --build native/build --config Release`
+  y `dotnet publish Podcam.App -c Release`. El CI publica el artefacto `Podcam-windows`.
+
+### Mac (`apple/Mac`)
+
+App SwiftUI + extension de camara CoreMediaIO ("Podcam" aparece como camara en FaceTime, Zoom, Meet, OBS...).
+
+- Generar el proyecto: `cd apple && xcodegen`, poner tu `DEVELOPMENT_TEAM` en `project.yml`.
+- macOS solo carga extensiones de camara firmadas: hace falta la cuenta de Apple Developer
+  (firma *Developer ID* + notarizacion para repartirla fuera de la App Store). La app debe estar en
+  `/Applications` y la primera vez hay que aprobar la extension en *Ajustes del Sistema › General › Elementos de inicio y extensiones*.
+- Sin cuenta, para pruebas: `systemextensionsctl developer on` con SIP desactivado.
+
+## App iPhone (`apple/iOS`)
+
+Camara → H.264 (VideoToolbox), microfono → AAC, servidor en el puerto 4747 con Bonjour. Funciona por WiFi
+y por cable con el cliente de Mac o Windows. Para la App Store: pon tu Team ID en `apple/project.yml`,
+`xcodegen`, abre `Podcam.xcodeproj`, *Product › Archive* y sube con Xcode Organizer.
 
 ## App Android nativa
 
@@ -42,7 +77,7 @@ sin desconectar el PC. Sigue transmitiendo con la pantalla apagada (notificacion
 **Compilar:** `cd android && ./gradlew assembleDebug` (necesita el Android SDK con `sdk.dir` en `local.properties`
 o `ANDROID_HOME`). Para publicar en Google Play: crea tu propia clave de firma y genera `bundleRelease`.
 
-## Pagina web (sin instalar app)
+## Pagina web + OBS (sin instalar app, tambien Linux)
 
 1. Instala Python 3.8+ y [OBS Studio](https://obsproject.com) en el PC.
 2. Ejecuta `python3 podcam.py` (en Windows: `py podcam.py`).
@@ -64,7 +99,7 @@ Para solo mirar o grabar, basta abrir `http://localhost:8080/viewer` en el naveg
 - La primera vez macOS puede pedir permiso para aceptar conexiones de red entrantes: **Permitir**.
 - OBS pide permiso de *Grabacion de pantalla* y la camara virtual se activa desde OBS
   (la extension de camara de OBS ya va firmada y notarizada por OBS).
-- Ninguna parte del proyecto instala extensiones del sistema.
+- El modo pagina web no instala extensiones del sistema (el cliente Mac nativo si, ver arriba).
 
 ## Nota sobre USB (solo pagina web)
 

@@ -107,8 +107,15 @@ jobs:
           New-Item -ItemType Directory -Force C:\ProgramData\Podcam | Out-Null
           Copy-Item native/build/Release/podcam_vcam.dll C:\ProgramData\Podcam\
           regsvr32 /s C:\ProgramData\Podcam\podcam_vcam.dll
-          Get-Service FrameServer -ErrorAction SilentlyContinue | Format-Table -AutoSize
-          Start-Service FrameServer -ErrorAction SilentlyContinue
+          # Privacidad: permitir camara a apps de escritorio (en el runner viene denegado)
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $k = "$root\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"
+            New-Item -Force $k | Out-Null; Set-ItemProperty $k Value Allow
+            New-Item -Force "$k\NonPackaged" | Out-Null; Set-ItemProperty "$k\NonPackaged" Value Allow
+          }
+          Set-Service FrameServer -StartupType Manual
+          Start-Service FrameServer
+          Get-Service FrameServer, FrameServerMonitor -ErrorAction SilentlyContinue | Format-Table -AutoSize
           $probe = Get-ChildItem -Recurse Podcam.Probe/bin/Release -Filter Podcam.Probe.exe | Select-Object -First 1
           & $probe.FullName vcam
           exit $LASTEXITCODE

@@ -16,7 +16,7 @@ using namespace podcam;
 
 namespace {
 
-using CreateVirtualCameraFn = HRESULT(WINAPI*)(__MFVirtualCameraType, __MFVirtualCameraLifetime, __MFVirtualCameraAccess,
+using CreateVirtualCameraFn = HRESULT(WINAPI*)(MFVirtualCameraType, MFVirtualCameraLifetime, MFVirtualCameraAccess,
                                                LPCWSTR, LPCWSTR, const GUID*, ULONG, IMFVirtualCamera**);
 
 std::mutex g_lock;

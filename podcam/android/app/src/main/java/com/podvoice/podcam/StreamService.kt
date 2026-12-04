@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
@@ -45,6 +47,7 @@ class StreamService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var previewSurface: Surface? = null
+    private var nsdListener: NsdManager.RegistrationListener? = null
     var listener: Listener? = null
         set(v) { field = v; notifyStatus(null) }
     val isStreaming get() = streamer != null
@@ -73,6 +76,7 @@ class StreamService : Service() {
         st.setPreviewSurface(previewSurface)
         st.start(s)
         acquireLocks()
+        advertise()
         notifyStatus(null)
     }
 
@@ -84,11 +88,38 @@ class StreamService : Service() {
     }
 
     fun stopStreaming() {
+        unadvertise()
         streamer?.release(); streamer = null
         server?.stop(); server = null
         releaseLocks()
         stopForegroundCompat()
         notifyStatus(null)
+    }
+
+    /** Anuncia el servicio por Bonjour/mDNS (_podcam._tcp) para que Windows y Mac lo encuentren solos. */
+    private fun advertise() {
+        if (nsdListener != null) return
+        val info = NsdServiceInfo().apply {
+            serviceName = "Podcam ${Build.MODEL}"
+            serviceType = "_podcam._tcp"
+            port = PORT
+        }
+        val l = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(info: NsdServiceInfo) {}
+            override fun onRegistrationFailed(info: NsdServiceInfo, code: Int) {}
+            override fun onServiceUnregistered(info: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(info: NsdServiceInfo, code: Int) {}
+        }
+        try {
+            getSystemService(NsdManager::class.java).registerService(info, NsdManager.PROTOCOL_DNS_SD, l)
+            nsdListener = l
+        } catch (_: Exception) {}
+    }
+
+    private fun unadvertise() {
+        val l = nsdListener ?: return
+        nsdListener = null
+        try { getSystemService(NsdManager::class.java).unregisterService(l) } catch (_: Exception) {}
     }
 
     override fun onDestroy() { stopStreaming(); super.onDestroy() }

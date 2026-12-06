@@ -1,0 +1,21 @@
+PODCAM PARA MAC (version de prueba, sin firma de Apple)
+
+Instalar
+1. Arrastra Podcam a la carpeta Aplicaciones.
+2. La primera vez macOS dira que no puede verificar la app. Abrela asi:
+   - Clic derecho sobre Podcam > Abrir > Abrir, o
+   - Ajustes del Sistema > Privacidad y seguridad > "Abrir igualmente".
+   Si dice que la app "esta danada", abre Terminal y ejecuta:
+       xattr -dr com.apple.quarantine /Applications/Podcam.app
+3. Acepta el permiso de "Red local" para que encuentre el celular.
+
+Usar
+- Abre Podcam en el celular (Android o iPhone) y pulsa Iniciar.
+- En el Mac elige el celular de la lista (WiFi o cable) o escribe su IP.
+
+Camara virtual "Podcam"
+- macOS solo activa extensiones de camara firmadas por un desarrollador de Apple.
+  En esta version de prueba la vista previa y el audio funcionan, pero la camara
+  virtual se activara cuando la app se firme con la cuenta de Apple Developer.
+- Mientras tanto, para usar el celular en Zoom/Meet: OBS > Fuente multimedia >
+  tcp://IP-DEL-CELULAR:4747 > Iniciar camara virtual.

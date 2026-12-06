@@ -40,7 +40,7 @@ jobs:
           set -o pipefail
           xcodebuild -project Podcam.xcodeproj -scheme PodcamMac -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd-mac" \
-            CODE_SIGNING_ALLOWED=NO build | xcbeautify --quiet || \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build | xcbeautify --quiet || \
           (xcodebuild -project Podcam.xcodeproj -scheme PodcamMac -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd-mac" \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:" | head -50; exit 1)
@@ -50,11 +50,31 @@ jobs:
           ls -R "$APP/Contents/Library/SystemExtensions" | head -20
           test -d "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension"
           plutil -p "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension/Contents/Info.plist" | grep -A2 CMIOExtension
-          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/Podcam-mac-unsigned.zip"
+      - name: Empaquetar DMG (Mac) e IPA (iPhone)
+        run: |
+          set -e
+          APP="$RUNNER_TEMP/dd-mac/Build/Products/Release/Podcam.app"
+          # Firma ad-hoc (sin cuenta de Apple): permite abrir la app en Mac con Apple Silicon e Intel.
+          codesign --force -s - "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension"
+          codesign --force -s - "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo -archs "$APP"/Contents/MacOS/*
+          mkdir -p "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/out"
+          cp -R "$APP" "$RUNNER_TEMP/dmg/"
+          ln -s /Applications "$RUNNER_TEMP/dmg/Aplicaciones"
+          cp dist/LEEME-Mac.txt "$RUNNER_TEMP/dmg/LEEME.txt"
+          hdiutil create -volname Podcam -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/out/Podcam-0.1.0-mac.dmg"
+          hdiutil verify "$RUNNER_TEMP/out/Podcam-0.1.0-mac.dmg"
+
+          IOSAPP=$(ls -d "$RUNNER_TEMP"/dd-ios/Build/Products/Release-iphoneos/*.app | head -1)
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$IOSAPP" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/Podcam-0.1.0-ios-sin-firmar.ipa" Payload)
+          ls -la "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         with:
-          name: Podcam-mac-unsigned
-          path: ${{ runner.temp }}/Podcam-mac-unsigned.zip
+          name: Podcam-apple
+          path: ${{ runner.temp }}/out/*
 
   android:
     runs-on: ubuntu-latest
@@ -122,3 +142,37 @@ jobs:
         with:
           name: Podcam-windows
           path: podcam/windows/publish/Podcam
+
+  release:
+    # Publica los instaladores en una Release de prueba con enlace directo (sin iniciar sesion en GitHub).
+    if: github.ref == 'refs/heads/claude/inspiring-lovelace-w9u5o4' || github.event_name == 'workflow_dispatch'
+    needs: [apple, android, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: art
+      - name: Preparar archivos
+        run: |
+          mkdir out
+          cp art/Podcam-apple/* out/
+          cp art/Podcam-android-debug/*.apk out/Podcam-0.1.0-android.apk
+          (cd art/Podcam-windows && zip -qr ../../out/Podcam-0.1.0-windows.zip .)
+          ls -la out
+      - name: Publicar Release "podcam-latest"
+        run: |
+          gh release delete podcam-latest -y --cleanup-tag || true
+          cat > notes.md <<'EOF'
+          Version de prueba de Podcam (compilada automaticamente desde la rama de desarrollo).
+
+          - **Mac:** `Podcam-0.1.0-mac.dmg` - sin firma de Apple: abrir con clic derecho > Abrir. La camara virtual necesita la firma de Apple Developer.
+          - **iPhone:** `Podcam-0.1.0-ios-sin-firmar.ipa` - se instala firmandolo con tu Apple ID (Sideloadly o AltStore) o desde Xcode.
+          - **Android:** `Podcam-0.1.0-android.apk`
+          - **Windows:** `Podcam-0.1.0-windows.zip` - la camara virtual requiere Windows 11 y registrar `podcam_vcam.dll` como administrador.
+          EOF
+          gh release create podcam-latest out/* --prerelease --target "$GITHUB_SHA" --title "Podcam 0.1.0 (prueba)" --notes-file notes.md

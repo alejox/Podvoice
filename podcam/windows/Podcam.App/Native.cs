@@ -2,6 +2,38 @@ using System.Runtime.InteropServices;
 
 namespace Podcam.App;
 
+/// <summary>
+/// Ajustes de imagen que aplica la parte nativa al frame decodificado (misma disposicion que PcAdjust en native.h).
+/// exp/con/sat/temp/tint: -100..100; vignette: 0..100; zoomPermille: 1000 = 1,0x; rotate: 0/90/180/270.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct PcAdjust
+{
+    public int Exp, Con, Sat, Temp, Tint, Vignette, ZoomPermille, Mirror, Rotate;
+
+    public static PcAdjust Neutral => new() { ZoomPermille = 1000 };
+
+    public readonly bool IsNeutral => Exp == 0 && Con == 0 && Sat == 0 && Temp == 0 && Tint == 0 && Vignette == 0
+                                      && ZoomPermille <= 1000 && Mirror == 0 && Rotate == 0;
+
+    /// <summary>Texto para guardar en los ajustes de la app.</summary>
+    public readonly override string ToString() => string.Join(",", Exp, Con, Sat, Temp, Tint, Vignette, ZoomPermille, Mirror, Rotate);
+
+    public static PcAdjust Parse(string? text)
+    {
+        var a = Neutral;
+        var parts = (text ?? "").Split(',');
+        if (parts.Length != 9) return a;
+        var v = new int[9];
+        for (int i = 0; i < 9; i++)
+            if (!int.TryParse(parts[i].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v[i])) return a;
+        a.Exp = Math.Clamp(v[0], -100, 100); a.Con = Math.Clamp(v[1], -100, 100); a.Sat = Math.Clamp(v[2], -100, 100);
+        a.Temp = Math.Clamp(v[3], -100, 100); a.Tint = Math.Clamp(v[4], -100, 100); a.Vignette = Math.Clamp(v[5], 0, 100);
+        a.ZoomPermille = Math.Clamp(v[6], 1000, 4000); a.Mirror = v[7] != 0 ? 1 : 0; a.Rotate = ((v[8] % 360 + 360) % 360) / 90 * 90;
+        return a;
+    }
+}
+
 /// <summary>P/Invoke a podcam_native.dll (Media Foundation + camara virtual).</summary>
 public static partial class Native
 {
@@ -18,6 +50,7 @@ public static partial class Native
     [LibraryImport(Dll)] public static unsafe partial int pc_vdec_nv12(IntPtr dec, byte* nv12);
     [LibraryImport(Dll)] public static partial void pc_vdec_source_size(IntPtr dec, out int width, out int height);
     [LibraryImport(Dll)] public static partial void pc_vdec_set_vcam_output(IntPtr dec, int enabled);
+    [LibraryImport(Dll)] public static unsafe partial void pc_vdec_set_adjust(IntPtr dec, PcAdjust* adjust);
 
     [LibraryImport(Dll)] public static partial IntPtr pc_adec_create();
     [LibraryImport(Dll)] public static partial void pc_adec_destroy(IntPtr dec);
@@ -40,10 +73,15 @@ public static partial class Native
     public static string Hr(int hr) => $"0x{hr:X8}";
 }
 
-/// <summary>Decodificador de video (H.264 -> NV12 1920x1080 + vista previa BGRA).</summary>
+/// <summary>
+/// Decodificador de video (H.264 -> NV12 1920x1080 + vista previa BGRA).
+/// Decode y Dispose van en el hilo de la sesion; el resto se puede llamar desde la interfaz
+/// (el candado evita usar el decodificador nativo mientras se destruye).
+/// </summary>
 public sealed class VideoDecoder : IDisposable
 {
     IntPtr _h;
+    readonly object _gate = new();
     public int PreviewWidth { get; }
     public int PreviewHeight { get; }
 
@@ -56,20 +94,54 @@ public sealed class VideoDecoder : IDisposable
 
     public unsafe int Decode(byte[] annexB, long ptsUs)
     {
+        if (_h == IntPtr.Zero) return 0;
         fixed (byte* p = annexB) return Native.pc_vdec_decode(_h, p, annexB.Length, ptsUs);
     }
 
-    public unsafe bool Preview(IntPtr bgra, int stride) => Native.pc_vdec_preview(_h, (byte*)bgra, stride) == 1;
+    public unsafe bool Preview(IntPtr bgra, int stride)
+    {
+        lock (_gate) return _h != IntPtr.Zero && Native.pc_vdec_preview(_h, (byte*)bgra, stride) == 1;
+    }
 
-    public unsafe bool CopyNv12(byte[] dst) { fixed (byte* p = dst) return Native.pc_vdec_nv12(_h, p) == 1; }
+    public unsafe bool CopyNv12(byte[] dst)
+    {
+        lock (_gate)
+        {
+            if (_h == IntPtr.Zero) return false;
+            fixed (byte* p = dst) return Native.pc_vdec_nv12(_h, p) == 1;
+        }
+    }
 
-    public (int w, int h) SourceSize { get { Native.pc_vdec_source_size(_h, out var w, out var h); return (w, h); } }
+    public (int w, int h) SourceSize
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (_h == IntPtr.Zero) return (0, 0);
+                Native.pc_vdec_source_size(_h, out var w, out var h);
+                return (w, h);
+            }
+        }
+    }
 
-    public bool VirtualCameraOutput { set => Native.pc_vdec_set_vcam_output(_h, value ? 1 : 0); }
+    public bool VirtualCameraOutput
+    {
+        set { lock (_gate) if (_h != IntPtr.Zero) Native.pc_vdec_set_vcam_output(_h, value ? 1 : 0); }
+    }
+
+    /// <summary>Ajustes de imagen; valen desde el frame siguiente.</summary>
+    public unsafe void SetAdjust(PcAdjust adjust)
+    {
+        lock (_gate) if (_h != IntPtr.Zero) Native.pc_vdec_set_adjust(_h, &adjust);
+    }
 
     public void Dispose()
     {
-        if (_h != IntPtr.Zero) { Native.pc_vdec_destroy(_h); _h = IntPtr.Zero; }
+        lock (_gate)
+        {
+            if (_h != IntPtr.Zero) { Native.pc_vdec_destroy(_h); _h = IntPtr.Zero; }
+        }
     }
 }
 

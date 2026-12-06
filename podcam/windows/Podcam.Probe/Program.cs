@@ -45,8 +45,75 @@ static int Decode(string path)
     Console.WriteLine($"video: {units} AU, {frames} frames, {errors} errores, origen {w}x{h}, Y central {centerY}, preview {prev}");
     Console.WriteLine($"audio: {audioFrames} frames AAC, {samples} muestras por canal");
     bool ok = units > 0 && frames >= units * 8 / 10 && errors == 0 && w > 0 && h > 0 && (audioFrames == 0 || samples >= audioFrames * 1000);
+    if (ok) ok = Adjustments(path, frames, nv12);
     Console.WriteLine(ok ? "OK" : "FALLO");
     return ok ? 0 : 1;
+}
+
+// Ajustes de imagen: se decodifica el mismo archivo con ajustes y se compara el ultimo frame con el neutro.
+static bool Adjustments(string path, int neutralFrames, byte[] neutral)
+{
+    const int W = Native.FrameWidth, H = Native.FrameHeight;
+    static double MeanY(byte[] f) { long sum = 0; for (int i = 0; i < W * H; i++) sum += f[i]; return (double)sum / (W * H); }
+    static int Center(byte[] f) => f[H / 2 * W + W / 2];
+
+    // Devuelve el ultimo frame; `exact` indica si es el mismo frame que el de la pasada neutra (mismo numero de frames).
+    bool exact = true;
+    byte[]? Run(PcAdjust a, string name)
+    {
+        using var video = new VideoDecoder();
+        video.SetAdjust(a);
+        var demux = new TsDemuxer();
+        int frames = 0, errors = 0;
+        demux.Video += (au, pts, _) => { int n = video.Decode(au, pts); if (n < 0) errors++; else frames += n; };
+        demux.Feed(File.ReadAllBytes(path));
+        demux.Flush();
+        var f = new byte[Native.Nv12Size];
+        bool have = video.CopyNv12(f);
+        Console.WriteLine($"ajustes [{name}]: {frames} frames, {errors} errores, Y media {(have ? MeanY(f) : -1):0.0}, Y central {(have ? Center(f) : -1)}");
+        exact = frames == neutralFrames;
+        if (!exact) Console.WriteLine($"aviso: {frames} frames frente a {neutralFrames}; se omiten las comparaciones exactas");
+        return have && errors == 0 && frames > 0 ? f : null;
+    }
+
+    double mean = MeanY(neutral);
+    Console.WriteLine($"ajustes [neutro]: Y media {mean:0.0}, Y central {Center(neutral)}");
+    bool ok = true;
+
+    // Neutro explicito: debe salir identico al de sin ajustes.
+    var same = Run(PcAdjust.Neutral, "neutro explicito");
+    ok &= same != null && (!exact || same.AsSpan().SequenceEqual(neutral));
+
+    // Exposicion +100: la imagen se aclara (si el centro ya era negro o blanco puro no puede subir).
+    var a = PcAdjust.Neutral; a.Exp = 100;
+    var bright = Run(a, "exposicion +100");
+    bool canRise = mean > 20 && mean < 225;
+    ok &= bright != null && (!canRise || MeanY(bright) > mean + 1);
+    if (bright != null && exact && Center(neutral) > 20 && Center(neutral) < 225) ok &= Center(bright) > Center(neutral);
+
+    // Espejo: cada fila queda invertida.
+    a = PcAdjust.Neutral; a.Mirror = 1;
+    var mirror = Run(a, "espejo");
+    if (mirror != null && exact)
+    {
+        int diff = 0;
+        for (int y = 0; y < H; y += 97)
+            for (int x = 0; x < W; x += 53)
+                if (mirror[y * W + x] != neutral[y * W + (W - 1 - x)]) diff++;
+        ok &= diff == 0;
+    }
+    else if (mirror == null) ok = false;
+
+    // Zoom, giro y todo lo demas a la vez: no debe fallar; con el giro quedan bandas negras a los lados.
+    a = PcAdjust.Neutral; a.ZoomPermille = 2000;
+    ok &= Run(a, "zoom 2x") != null;
+    a = new PcAdjust { Exp = 10, Con = 20, Sat = -30, Temp = 40, Tint = -20, Vignette = 80, ZoomPermille = 1500, Mirror = 1, Rotate = 90 };
+    var all = Run(a, "todo + giro 90");
+    ok &= all != null && all[H / 2 * W + 4] == 16 && all[H / 2 * W + W - 5] == 16;
+    a = PcAdjust.Neutral; a.Rotate = 270; a.Vignette = 100;
+    ok &= Run(a, "giro 270 + vineta") != null;
+    Console.WriteLine(ok ? "ajustes OK" : "ajustes FALLO");
+    return ok;
 }
 
 static unsafe int Vcam()

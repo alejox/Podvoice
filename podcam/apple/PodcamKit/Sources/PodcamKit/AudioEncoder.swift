@@ -16,6 +16,7 @@ public final class AudioEncoder {
     private var pending = [AVAudioPCMBuffer]()
     private var firstPtsUs: Int64 = 0
     private var packetsOut: Int64 = 0
+    private var framesIn: Int64 = 0
     private static let encoderDelay: Int64 = 2112  // muestras de "priming" del codificador AAC de Apple
 
     /// Muestras de captura (iOS: AVCaptureAudioDataOutput).
@@ -33,11 +34,16 @@ public final class AudioEncoder {
     /// PCM con su PTS (en microsegundos) del primer frame.
     public func encode(_ pcm: AVAudioPCMBuffer, ptsUs: Int64) {
         let fmt = pcm.format
-        if converter == nil || inFormat != fmt {
+        // Si la captura se detuvo un rato (pausa, segundo plano) el PTS salta: se reinicia la cuenta
+        // para que el audio no quede atrasado respecto al video.
+        let expected = firstPtsUs + framesIn * 1_000_000 / Int64(max(fmt.sampleRate, 1))
+        if converter == nil || inFormat != fmt || abs(ptsUs - expected) > 500_000 {
             setup(fmt)
             firstPtsUs = ptsUs
             packetsOut = 0
+            framesIn = 0
         }
+        framesIn += Int64(pcm.frameLength)
         if muted {
             for buf in UnsafeMutableAudioBufferListPointer(pcm.mutableAudioBufferList) {
                 if let p = buf.mData { memset(p, 0, Int(buf.mDataByteSize)) }

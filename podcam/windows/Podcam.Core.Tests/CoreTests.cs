@@ -138,3 +138,196 @@ public class RelayTests
         Assert.Equal(expected, got.ToArray());
     }
 }
+
+public class PhoneControlTests
+{
+    const string Sample = "{\"v\":1,\"name\":\"Pixel 8\",\"platform\":\"android\",\"battery\":82," +
+        "\"camera\":\"back\",\"cameras\":[\"back\",\"front\"]," +
+        "\"zoom\":1.0,\"minZoom\":0.5,\"maxZoom\":8.0,\"zooms\":[0.5,1,2]," +
+        "\"torch\":false,\"hasTorch\":true,\"mic\":true,\"paused\":false," +
+        "\"focus\":\"auto\",\"lock\":false," +
+        "\"width\":3840,\"height\":2160,\"fps\":30,\"mbps\":30}";
+
+    /// <summary>Paquetes TS de estado como los genera el celular.</summary>
+    static byte[] StatePackets(byte[] json, ref int cc, int pid = PhoneState.Pid, string magic = "PCS1")
+    {
+        var msg = new byte[6 + json.Length];
+        Encoding.ASCII.GetBytes(magic).CopyTo(msg, 0);
+        msg[4] = (byte)(json.Length >> 8); msg[5] = (byte)json.Length;
+        json.CopyTo(msg, 6);
+        var ms = new MemoryStream();
+        for (int off = 0; off < msg.Length; off += 184)
+        {
+            var p = new byte[188];
+            Array.Fill(p, (byte)0xFF);
+            p[0] = 0x47;
+            p[1] = (byte)((off == 0 ? 0x40 : 0) | (pid >> 8));
+            p[2] = (byte)pid;
+            p[3] = (byte)(0x10 | (cc++ & 0x0F));
+            Array.Copy(msg, off, p, 4, Math.Min(184, msg.Length - off));
+            ms.Write(p);
+        }
+        return ms.ToArray();
+    }
+
+    static List<PhoneState> Feed(params byte[][] chunks)
+    {
+        var demux = new TsDemuxer();
+        var got = new List<PhoneState>();
+        demux.State += got.Add;
+        foreach (var c in chunks) demux.Feed(c);
+        return got;
+    }
+
+    [Fact]
+    public void ParsesStateInOnePacket()
+    {
+        int cc = 0;
+        var small = Encoding.UTF8.GetBytes("{\"v\":1,\"name\":\"Ana\",\"battery\":-1,\"zooms\":[1],\"hasTorch\":true,\"camera\":\"front\"}");
+        var ts = StatePackets(small, ref cc);
+        Assert.Equal(188, ts.Length);
+        var got = Feed(ts);
+        Assert.Single(got);
+        Assert.Equal("Ana", got[0].Name);
+        Assert.Equal(-1, got[0].Battery);
+        Assert.True(got[0].HasTorch);
+        Assert.True(got[0].IsFront);
+        Assert.True(got[0].Mic);            // clave ausente: valor por defecto
+        Assert.Equal(new[] { 1.0 }, got[0].Zooms);
+    }
+
+    [Fact]
+    public void ParsesStateAcrossPackets()
+    {
+        int cc = 14;  // el contador da la vuelta en mitad del mensaje
+        var json = Encoding.UTF8.GetBytes(Sample);
+        Assert.True(json.Length > 184);
+        var ts = StatePackets(json, ref cc);
+        Assert.True(ts.Length >= 188 * 2);
+        var all = ts.Concat(ts).ToArray();
+        // en trozos irregulares, como un socket
+        var demux = new TsDemuxer();
+        var got = new List<PhoneState>();
+        demux.State += got.Add;
+        for (int off = 0, step = 1; off < all.Length; step = (step * 5 + 3) % 97 + 1)
+        {
+            int n = Math.Min(step, all.Length - off);
+            demux.Feed(all.AsSpan(off, n));
+            off += n;
+        }
+        Assert.Equal(2, got.Count);
+        var s = got[0];
+        Assert.Equal("Pixel 8", s.Name);
+        Assert.Equal("android", s.Platform);
+        Assert.Equal(82, s.Battery);
+        Assert.Equal(new[] { "back", "front" }, s.Cameras);
+        Assert.Equal(new[] { 0.5, 1, 2 }, s.Zooms);
+        Assert.Equal(0.5, s.MinZoom);
+        Assert.Equal(8, s.MaxZoom);
+        Assert.Equal(3840, s.Width);
+        Assert.Equal(2160, s.Height);
+        Assert.False(s.Paused);
+        Assert.False(s.ManualFocus);
+        Assert.Equal(Sample, s.Json);
+    }
+
+    [Fact]
+    public void StateDoesNotDisturbVideo()
+    {
+        var data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "android-sample.ts"));
+        int cc = 0;
+        var state = StatePackets(Encoding.UTF8.GetBytes(Sample), ref cc);
+        var ms = new MemoryStream();
+        int states = 0;
+        for (int off = 0; off + 188 <= data.Length; off += 188)
+        {
+            if (off % (188 * 50) == 0) { ms.Write(StatePackets(Encoding.UTF8.GetBytes(Sample), ref cc)); states++; }
+            ms.Write(data, off, 188);
+        }
+        var demux = new TsDemuxer();
+        int video = 0, got = 0;
+        demux.Video += (_, _, _) => video++;
+        demux.State += _ => got++;
+        demux.Feed(ms.ToArray());
+        demux.Flush();
+        Assert.Equal(30, video);
+        Assert.Equal(states, got);
+        Assert.True(state.Length > 0);
+    }
+
+    [Fact]
+    public void IgnoresGarbageState()
+    {
+        int cc = 0;
+        var good = Encoding.UTF8.GetBytes(Sample);
+        // JSON invalido, firma equivocada, continuacion sin inicio, longitud excesiva y un paquete perdido
+        var badJson = StatePackets(Encoding.UTF8.GetBytes("{\"v\":1,\"name\":"), ref cc);
+        var notJson = StatePackets(Encoding.UTF8.GetBytes("hola mundo"), ref cc);
+        var badMagic = StatePackets(good, ref cc, magic: "XXXX");
+        var orphan = StatePackets(good, ref cc).AsSpan(188).ToArray();
+        var tooLong = StatePackets(new byte[5000], ref cc);
+        var lost = StatePackets(Encoding.UTF8.GetBytes(Sample + new string(' ', 300)), ref cc);
+        var lostMiddle = lost.AsSpan(0, 188).ToArray().Concat(lost.AsSpan(376).ToArray()).ToArray();
+        var wrongType = StatePackets(Encoding.UTF8.GetBytes("{\"zoom\":\"mucho\",\"cameras\":7}"), ref cc);
+        var nulls = StatePackets(Encoding.UTF8.GetBytes("{\"name\":null,\"zooms\":null,\"cameras\":null}"), ref cc);
+        var after = StatePackets(good, ref cc);
+        var got = Feed(badJson, notJson, badMagic, orphan, tooLong, lostMiddle, wrongType, nulls, after, new byte[188].Select(_ => (byte)0x47).ToArray());
+        Assert.Equal(2, got.Count);          // el de claves nulas (valores por defecto) y el bueno
+        Assert.Equal("", got[0].Name);
+        Assert.Empty(got[0].Zooms);
+        Assert.Equal("Pixel 8", got[1].Name);
+        Assert.Null(PhoneState.Parse(Encoding.UTF8.GetBytes("[1,2]")));
+        Assert.Null(PhoneState.Parse(ReadOnlySpan<byte>.Empty));
+    }
+
+    [Fact]
+    public void BuildsCommandLines()
+    {
+        Assert.Equal("{\"cmd\":\"zoom\",\"value\":2}\n", PhoneCommands.Zoom(2));
+        Assert.Equal("{\"cmd\":\"zoom\",\"value\":0.5}\n", PhoneCommands.Zoom(0.5));
+        Assert.Equal("{\"cmd\":\"camera\",\"value\":\"front\"}\n", PhoneCommands.Camera(true));
+        Assert.Equal("{\"cmd\":\"camera\",\"value\":\"back\"}\n", PhoneCommands.Camera(false));
+        Assert.Equal("{\"cmd\":\"torch\",\"value\":true}\n", PhoneCommands.Torch(true));
+        Assert.Equal("{\"cmd\":\"mic\",\"value\":false}\n", PhoneCommands.Mic(false));
+        Assert.Equal("{\"cmd\":\"pause\",\"value\":true}\n", PhoneCommands.Pause(true));
+        Assert.Equal("{\"cmd\":\"focus\",\"value\":\"manual\"}\n", PhoneCommands.Focus(true));
+        Assert.Equal("{\"cmd\":\"focus\",\"value\":\"auto\"}\n", PhoneCommands.Focus(false));
+        Assert.Equal("{\"cmd\":\"lock\",\"value\":true}\n", PhoneCommands.Lock(true));
+        // la coma decimal de la configuracion regional no se cuela en el JSON
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("es-CO");
+            Assert.Equal("{\"cmd\":\"zoom\",\"value\":1.5}\n", PhoneCommands.Zoom(1.5));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = before; }
+    }
+
+    [Fact]
+    public void WritesCommandsOnTheSameSocket()
+    {
+        // El "celular" escucha; el computador lee video y escribe comandos por la misma conexion.
+        var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        try
+        {
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            using var pc = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
+            pc.Connect(IPAddress.Loopback, port);
+            using var phone = listener.AcceptSocket();
+            var writer = new PhoneCommandWriter(pc);
+            Assert.True(writer.Send(PhoneCommands.Zoom(2)));
+            Assert.True(writer.Send("{\"cmd\":\"torch\",\"value\":true}"));   // sin \n: se anade
+            Assert.False(writer.Send(new string('x', 2000)));
+            phone.ReceiveTimeout = 3000;
+            var expected = "{\"cmd\":\"zoom\",\"value\":2}\n{\"cmd\":\"torch\",\"value\":true}\n";
+            var buf = new byte[256];
+            int n = 0;
+            while (n < expected.Length) { int r = phone.Receive(buf, n, buf.Length - n, System.Net.Sockets.SocketFlags.None); if (r <= 0) break; n += r; }
+            Assert.Equal(expected, Encoding.UTF8.GetString(buf, 0, n));
+            pc.Dispose();
+            Assert.False(writer.Send(PhoneCommands.Mic(true)));   // conexion cerrada: no lanza
+        }
+        finally { listener.Stop(); }
+    }
+}

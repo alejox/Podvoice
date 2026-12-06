@@ -46,8 +46,10 @@ enum PhoneSource: Hashable, Identifiable {
 }
 
 /// Flujo de bytes desde el celular, venga de un socket TCP, de usbmuxd o de adb forward.
+/// `send` escribe en sentido contrario (comandos del control remoto) por la misma conexion.
 protocol ByteStream: AnyObject {
     func start(onData: @escaping (Data) -> Void, onClose: @escaping (String?) -> Void)
+    func send(_ data: Data)
     func cancel()
 }
 
@@ -94,6 +96,14 @@ final class NWByteStream: ByteStream {
         onClose(reason)
     }
 
+    /// Network.framework encola el envio si la conexion aun no esta lista.
+    func send(_ data: Data) {
+        queue.async {
+            guard !self.closed else { return }
+            self.conn.send(content: data, completion: .contentProcessed { _ in })
+        }
+    }
+
     func cancel() { queue.async { if !self.closed { self.closed = true; self.conn.cancel() } } }
 }
 
@@ -102,8 +112,30 @@ final class FDByteStream: ByteStream {
     private let fd: Int32
     private var cancelled = false
     private let lock = NSLock()
+    private let writeQueue = DispatchQueue(label: "podcam.fdstream.write")
 
-    init(fd: Int32) { self.fd = fd }
+    init(fd: Int32) {
+        self.fd = fd
+        // Si el iPhone cierra, write() debe devolver error en vez de matar la app con SIGPIPE.
+        var on: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
+    /// Los comandos son lineas cortas: se escriben enteras con el candado tomado para no
+    /// competir con el cierre del descriptor.
+    func send(_ data: Data) {
+        writeQueue.async {
+            self.lock.lock(); defer { self.lock.unlock() }
+            guard !self.cancelled else { return }
+            let bytes = [UInt8](data)
+            var off = 0
+            while off < bytes.count {
+                let n = bytes[off...].withUnsafeBytes { Darwin.write(self.fd, $0.baseAddress!, $0.count) }
+                if n <= 0 { return }
+                off += n
+            }
+        }
+    }
 
     func start(onData: @escaping (Data) -> Void, onClose: @escaping (String?) -> Void) {
         Thread {

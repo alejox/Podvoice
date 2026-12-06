@@ -5,17 +5,24 @@ import Foundation
 public final class TSDemuxer {
     public var onVideo: ((_ annexB: Data, _ ptsUs: Int64, _ keyFrame: Bool) -> Void)?
     public var onAudio: ((_ adts: Data, _ ptsUs: Int64) -> Void)?
+    /// Estado del celular (PID 0x0120, fuera del PMT). Solo lo envian las apps nuevas.
+    public var onState: ((PhoneState) -> Void)?
 
     private var buffer = Data()
     private var pmtPID: Int?
     private var videoPID: Int?
     private var audioPID: Int?
     private var pes = [Int: (data: Data, pts: Int64?)]()
+    /// Mensaje de estado en curso (JSON parcial) y su longitud total anunciada.
+    private var stateData: Data?
+    private var stateLength = 0
+    private static let maxStateBytes = 4096
 
     public init() {}
 
     public func reset() {
         buffer.removeAll(); pmtPID = nil; videoPID = nil; audioPID = nil; pes.removeAll()
+        stateData = nil; stateLength = 0
     }
 
     public func feed(_ bytes: Data) {
@@ -50,6 +57,7 @@ public final class TSDemuxer {
         guard afc & 1 == 1, i < 188 else { return }
         let payload = UnsafeBufferPointer(rebasing: p[i..<188])
 
+        if pid == StatePacket.pid { parseState(payload, pusi: pusi); return }
         if pid == 0 { if pusi { parsePAT(payload) }; return }
         if pid == pmtPID { if pusi { parsePMT(payload) }; return }
         guard pid == videoPID || pid == audioPID else { return }
@@ -67,6 +75,30 @@ public final class TSDemuxer {
         } else if pes[pid] != nil {
             pes[pid]!.data.append(contentsOf: payload)
         }
+    }
+
+    /// Reensambla "PCS1" + longitud (2 bytes big-endian) + JSON, repartido en uno o varios paquetes.
+    private func parseState(_ payload: UnsafeBufferPointer<UInt8>, pusi: Bool) {
+        if pusi {
+            stateData = nil; stateLength = 0
+            let magic = StatePacket.magic
+            let header = magic.count + 2
+            guard payload.count >= header else { return }
+            for k in 0..<magic.count where payload[k] != magic[k] { return }
+            let len = (Int(payload[magic.count]) << 8) | Int(payload[magic.count + 1])
+            guard len > 0, len <= Self.maxStateBytes else { return }
+            stateLength = len
+            let take = min(len, payload.count - header)
+            stateData = Data(payload[header..<(header + take)])
+        } else if stateData != nil {
+            let take = min(stateLength - stateData!.count, payload.count)
+            if take > 0 { stateData!.append(contentsOf: payload[0..<take]) }
+        } else {
+            return
+        }
+        guard let data = stateData, data.count >= stateLength else { return }
+        stateData = nil; stateLength = 0
+        if let state = try? JSONDecoder().decode(PhoneState.self, from: data) { onState?(state) }
     }
 
     private func emit(pid: Int) {

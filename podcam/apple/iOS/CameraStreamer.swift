@@ -3,62 +3,89 @@ import Foundation
 import PodcamKit
 import UIKit
 
-enum StreamResolution: Int, CaseIterable, Identifiable {
-    case p2160 = 2160, p1080 = 1080, p720 = 720, p540 = 540
-    var id: Int { rawValue }
-    var label: String { self == .p2160 ? "4K" : "\(rawValue)p" }
-    var size: (Int, Int) {
-        switch self {
-        case .p2160: return (3840, 2160)
-        case .p1080: return (1920, 1080)
-        case .p720: return (1280, 720)
-        case .p540: return (960, 540)
+/// Resolucion 16:9 que admite la camara seleccionada (sale de AVCaptureDevice.formats).
+struct VideoOption: Identifiable, Equatable {
+    let width: Int
+    let height: Int
+    /// 30 siempre; 60 solo si algun formato de esta resolucion lo admite.
+    let fpsChoices: [Int]
+    var id: Int { height }
+    var label: String {
+        switch height {
+        case 4320: return "8K"
+        case 2160: return "4K"
+        case 1440: return "2K"
+        default: return "\(height)p"
         }
     }
-    /// Bitrate recomendado (Mbps) para esta resolucion.
-    var suggestedMbps: Int { self == .p2160 ? 30 : self == .p1080 ? 12 : 8 }
-    var preset: AVCaptureSession.Preset {
+    var sizeText: String { "\(width) × \(height)" }
+}
+
+/// Calidad = bitrate relativo a la resolucion elegida.
+enum StreamQuality: Int, CaseIterable, Identifiable {
+    case ahorro = 0, normal = 1, maxima = 2
+    var id: Int { rawValue }
+    var label: String {
         switch self {
-        case .p2160: return .hd4K3840x2160
-        case .p1080: return .hd1920x1080
-        case .p720: return .hd1280x720
-        case .p540: return .iFrame960x540
+        case .ahorro: return "Ahorro"
+        case .normal: return "Normal"
+        case .maxima: return "Máxima"
         }
+    }
+    private var bitsPerPixel: Double {
+        switch self {
+        case .ahorro: return 0.07
+        case .normal: return 0.13
+        case .maxima: return 0.20
+        }
+    }
+    /// Mbps para esa resolucion (p. ej. 4K: 17 / 32 / 50; 1080p: 4 / 8 / 12). A 60 fps, un 50 % mas.
+    func mbps(width: Int, height: Int, fps: Int) -> Int {
+        let rate = Double(width * height) * 30 * bitsPerPixel * (fps > 30 ? 1.5 : 1) / 1_000_000
+        return Swift.min(Swift.max(Int(rate.rounded()), 2), 60)
     }
 }
 
 /// Camara + microfono -> H.264/AAC -> MPEG-TS -> clientes TCP (mismo protocolo que la app Android).
+/// Todo el estado publicado se toca en el hilo principal; la sesion de captura, en sessionQueue.
 final class CameraStreamer: NSObject, ObservableObject,
     AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
 
     @Published private(set) var isStreaming = false
     @Published private(set) var clients = 0
-    @Published private(set) var status = "Detenido"
+    @Published private(set) var viaUSB = false
     @Published private(set) var errorMessage: String?
+    /// Aviso mientras iOS tiene la camara interrumpida.
+    @Published private(set) var notice: String?
+    /// Cambia cada vez que se reconfigura la sesion (la vista previa vuelve a fijar su orientacion).
+    @Published private(set) var revision = 0
 
-    @Published var useBackCamera = UserDefaults.standard.object(forKey: "back") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(useBackCamera, forKey: "back"); reconfigureIfRunning() }
-    }
-    @Published var resolution = StreamResolution(rawValue: UserDefaults.standard.integer(forKey: "res")) ?? .p1080 {
-        didSet {
-            UserDefaults.standard.set(resolution.rawValue, forKey: "res")
-            // Al subir a 4K, sube tambien la calidad (8 Mbps en 4K se ve borroso).
-            if resolution == .p2160, bitrateMbps < 20 { bitrateMbps = resolution.suggestedMbps }
-            reconfigureIfRunning()
-        }
-    }
-    /// Resoluciones que soportan las camaras de este iPhone (4K en la mayoria desde el iPhone 6s).
-    let supportedResolutions: [StreamResolution] = {
-        let cams = [AVCaptureDevice.Position.back, .front].compactMap {
-            AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: $0)
-        }
-        return StreamResolution.allCases.filter { r in cams.contains { $0.supportsSessionPreset(r.preset) } }
-    }()
-    @Published var bitrateMbps = (UserDefaults.standard.object(forKey: "mbps") as? Int) ?? 8 {
-        didSet { UserDefaults.standard.set(bitrateMbps, forKey: "mbps"); reconfigureIfRunning() }
-    }
-    @Published var micEnabled = UserDefaults.standard.object(forKey: "mic") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(micEnabled, forKey: "mic"); audioQueue.async { self.audioEncoder.muted = !self.micEnabled } }
+    // Estado que tambien se envia al computador (PhoneState).
+    @Published private(set) var camera = "back"
+    @Published private(set) var cameras = [String]()
+    @Published private(set) var zoom = 1.0
+    @Published private(set) var minZoom = 1.0
+    @Published private(set) var maxZoom = 1.0
+    @Published private(set) var zooms: [Double] = [1]
+    @Published private(set) var torch = false
+    @Published private(set) var hasTorch = false
+    @Published private(set) var mic = true
+    @Published private(set) var paused = false
+    @Published private(set) var focusManual = false
+    @Published private(set) var exposureLocked = false
+    @Published private(set) var battery = -1
+    /// Enchufado (cargando o lleno): lo mas parecido a "cable conectado" que ofrece iOS.
+    @Published private(set) var charging = false
+
+    // Video: lo que admite la camara seleccionada y lo elegido.
+    @Published private(set) var options = [VideoOption]()
+    @Published private(set) var option: VideoOption?
+    @Published private(set) var fps = 30
+    @Published private(set) var quality = StreamQuality.normal
+
+    var mbps: Int {
+        guard let o = option else { return 0 }
+        return quality.mbps(width: o.width, height: o.height, fps: fps)
     }
 
     let session = AVCaptureSession()
@@ -71,119 +98,476 @@ final class CameraStreamer: NSObject, ObservableObject,
     private let server = StreamServer()
     private let videoEncoder = VideoEncoder()
     private let audioEncoder = AudioEncoder()
+
+    /// Una camara fisica o virtual con lo necesario para traducir el zoom mostrado al de AVFoundation.
+    private struct Lens {
+        let device: AVCaptureDevice
+        /// Factor de AVFoundation que corresponde a 1x en pantalla (2 si el dispositivo virtual empieza en el ultra gran angular).
+        let wideFactor: CGFloat
+        /// Factor mostrado del teleobjetivo, si lo hay.
+        let tele: Double?
+        let options: [VideoOption]
+    }
+
+    private struct Config {
+        let device: AVCaptureDevice
+        let format: AVCaptureDevice.Format?
+        let fps: Int
+        let zoomFactor: CGFloat
+        let torch: Bool
+        let focusManual: Bool
+        let locked: Bool
+        let bitrate: Int
+        let encode: Bool
+    }
+
+    // Hilo principal.
+    private var lenses = [String: Lens]()
+    private var format: AVCaptureDevice.Format?
+    private var wantHeight = 1080
+    private var wantFps = 30
+    private var prepared = false
+    private var cameraAllowed = false
+
+    // Solo en sessionQueue.
+    private var videoInput: AVCaptureDeviceInput?
+    private var audioInput: AVCaptureDeviceInput?
     private var outputsAdded = false
-    private let fps = 30
+
+    // Compartido con los hilos de captura y codificacion.
+    private let flagLock = NSLock()
+    private var live = false
+    private var videoPaused = false
+    private var snapshot = PhoneState()
+    /// Serializa "mux + envio" para que los contadores de continuidad salgan en orden.
+    private let outLock = NSLock()
 
     override init() {
         super.init()
+        let defaults = UserDefaults.standard
+        camera = (defaults.object(forKey: "back") as? Bool ?? true) ? "back" : "front"
+        mic = defaults.object(forKey: "mic") as? Bool ?? true
+        if let h = defaults.object(forKey: "resH") as? Int, h > 0 { wantHeight = h }
+        if let f = defaults.object(forKey: "fps") as? Int, f == 60 { wantFps = 60 }
+        if let q = defaults.object(forKey: "quality") as? Int, let v = StreamQuality(rawValue: q) { quality = v }
+
         videoEncoder.onEncoded = { [weak self] au, pts, key, params in
             guard let self else { return }
             if let params { self.mux.setVideoConfig(params) }
-            self.server.send(self.mux.muxVideo(au, ptsUs: pts, keyFrame: key), keyFrame: key)
+            self.outLock.lock(); defer { self.outLock.unlock() }
+            // El estado acompana a cada keyframe, justo despues de PAT/PMT.
+            let state: PhoneState? = key ? self.currentSnapshot().state : nil
+            self.server.send(self.mux.muxVideo(au, ptsUs: pts, keyFrame: key, state: state), keyFrame: key)
         }
         audioEncoder.onFormat = { [weak self] rate, ch in self?.mux.setAudioConfig(sampleRate: rate, channels: ch) }
         audioEncoder.onEncoded = { [weak self] aac, pts in
             guard let self else { return }
+            self.outLock.lock(); defer { self.outLock.unlock() }
             self.server.send(self.mux.muxAudio(aac, ptsUs: pts), keyFrame: false)
         }
-        audioEncoder.muted = !micEnabled
-        server.onClientJoined = { [weak self] in self?.videoEncoder.requestKeyFrame() }
-        server.onClientsChanged = { [weak self] n in DispatchQueue.main.async { self?.clients = n; self?.updateStatus() } }
-        server.onError = { [weak self] msg in DispatchQueue.main.async { self?.errorMessage = msg } }
-        NotificationCenter.default.addObserver(self, selector: #selector(interrupted),
-                                               name: AVCaptureSession.wasInterruptedNotification, object: session)
-        NotificationCenter.default.addObserver(self, selector: #selector(interruptionEnded),
-                                               name: AVCaptureSession.interruptionEndedNotification, object: session)
-        NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground),
-                                               name: UIApplication.willEnterForegroundNotification, object: nil)
-    }
-
-    /// Al volver de segundo plano o desbloquear: reabre el servidor y la camara para que el PC se reconecte solo.
-    @objc private func willEnterForeground() {
-        guard isStreaming else { return }
-        server.stop()
-        server.start(serviceName: UIDevice.current.name)
-        UIApplication.shared.isIdleTimerDisabled = true
-        sessionQueue.async {
-            if !self.session.isRunning { self.session.startRunning() }
+        audioEncoder.muted = !mic
+        server.onClientJoined = { [weak self] in
+            guard let self else { return }
             self.videoEncoder.requestKeyFrame()
+            // Con el video en pausa no llegan keyframes: el cliente nuevo arranca con las tablas y el estado.
+            let snap = self.currentSnapshot()
+            if snap.paused {
+                self.outLock.lock(); defer { self.outLock.unlock() }
+                var data = self.mux.psi()
+                data.append(self.mux.statePackets(snap.state))
+                self.server.send(data, keyFrame: true)
+            }
         }
-        errorMessage = nil
-        updateStatus()
+        server.onClientsChanged = { [weak self] n, usb in
+            DispatchQueue.main.async { self?.clients = n; self?.viaUSB = usb }
+        }
+        server.onCommand = { [weak self] cmd in DispatchQueue.main.async { self?.apply(cmd) } }
+        server.onError = { [weak self] msg in DispatchQueue.main.async { self?.errorMessage = msg } }
+
+        let nc = NotificationCenter.default
+        nc.addObserver(self, selector: #selector(interrupted),
+                       name: AVCaptureSession.wasInterruptedNotification, object: session)
+        nc.addObserver(self, selector: #selector(interruptionEnded),
+                       name: AVCaptureSession.interruptionEndedNotification, object: session)
+        nc.addObserver(self, selector: #selector(willEnterForeground),
+                       name: UIApplication.willEnterForegroundNotification, object: nil)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        nc.addObserver(self, selector: #selector(batteryChanged),
+                       name: UIDevice.batteryLevelDidChangeNotification, object: nil)
+        nc.addObserver(self, selector: #selector(batteryChanged),
+                       name: UIDevice.batteryStateDidChangeNotification, object: nil)
+        readBattery()
+        loadLenses()
+        refreshLens()
+        publishState()
     }
 
-    // MARK: - Control
+    // MARK: - Ciclo de vida
 
-    func start() {
-        errorMessage = nil
+    /// Pide permisos y enciende la vista previa. Se puede llamar varias veces.
+    func prepare() {
+        if cameraAllowed { ensureRunning(); return }
+        guard !prepared else { return }
+        prepared = true
         Task {
             let cam = await AVCaptureDevice.requestAccess(for: .video)
-            let mic = await AVCaptureDevice.requestAccess(for: .audio)
+            let micOK = await AVCaptureDevice.requestAccess(for: .audio)
             await MainActor.run {
-                guard cam else { self.errorMessage = "Permite el acceso a la camara en Ajustes › Podcam."; return }
-                if !mic { self.errorMessage = "Sin microfono: se transmitira solo video." }
-                self.isStreaming = true
-                UIApplication.shared.isIdleTimerDisabled = true
-                self.server.start(serviceName: UIDevice.current.name)
-                self.sessionQueue.async { self.configure(); self.session.startRunning() }
-                self.updateStatus()
+                self.prepared = false
+                guard cam else {
+                    self.errorMessage = "Permite el acceso a la cámara en Ajustes › Podcam."
+                    return
+                }
+                self.cameraAllowed = true
+                self.errorMessage = micOK ? nil : "Sin micrófono: se transmitirá solo video."
+                if self.lenses.isEmpty { self.loadLenses() }
+                self.refreshLens()
+                self.pushConfig()
+                self.ensureRunning()
+                self.publishState()
             }
         }
     }
 
+    func start() {
+        guard cameraAllowed else { prepare(); return }
+        guard !isStreaming else { return }
+        errorMessage = nil
+        isStreaming = true
+        setFlags(live: true, paused: paused)
+        UIApplication.shared.isIdleTimerDisabled = true
+        server.start(serviceName: UIDevice.current.name)
+        pushConfig()
+        ensureRunning()
+    }
+
     func stop() {
-        isStreaming = false
-        UIApplication.shared.isIdleTimerDisabled = false
-        sessionQueue.async {
-            self.session.stopRunning()
-            self.videoEncoder.invalidate()
-        }
-        server.stop()
-        updateStatus()
-    }
-
-    private func reconfigureIfRunning() {
         guard isStreaming else { return }
-        sessionQueue.async { self.configure() }
+        isStreaming = false
+        paused = false
+        torch = false
+        setFlags(live: false, paused: false)
+        UIApplication.shared.isIdleTimerDisabled = false
+        server.stop()
+        clients = 0
+        pushConfig()  // suelta el codificador y apaga la linterna; la vista previa sigue
+        publishState()
     }
 
-    private func updateStatus() {
-        status = !isStreaming ? "Detenido"
-            : clients == 0 ? "Transmitiendo · esperando al PC"
-            : "Transmitiendo · \(clients) conectado\(clients > 1 ? "s" : "")"
+    private func ensureRunning() {
+        sessionQueue.async { if !self.session.isRunning { self.session.startRunning() } }
+    }
+
+    /// Al volver de segundo plano o desbloquear: reabre el servidor y la camara para que el PC se reconecte solo.
+    @objc private func willEnterForeground() {
+        guard cameraAllowed else { return }
+        if isStreaming {
+            server.stop()
+            server.start(serviceName: UIDevice.current.name)
+            UIApplication.shared.isIdleTimerDisabled = true
+            errorMessage = nil
+        }
+        sessionQueue.async {
+            if !self.session.isRunning { self.session.startRunning() }
+            self.videoEncoder.requestKeyFrame()
+        }
     }
 
     @objc private func interrupted() {
-        DispatchQueue.main.async { self.status = "Pausado: iOS apaga la camara al bloquear o salir de la app. Vuelve a Podcam y sigue sola." }
+        DispatchQueue.main.async {
+            self.notice = "En pausa: iOS apaga la cámara al bloquear o salir de la app. Vuelve a Podcam y sigue sola."
+        }
     }
 
-    @objc private func interruptionEnded() { DispatchQueue.main.async { self.updateStatus() } }
+    @objc private func interruptionEnded() { DispatchQueue.main.async { self.notice = nil } }
+
+    @objc private func batteryChanged() {
+        DispatchQueue.main.async { self.readBattery(); self.publishState() }
+    }
+
+    private func readBattery() {
+        let level = UIDevice.current.batteryLevel
+        battery = level < 0 ? -1 : Int((level * 100).rounded())
+        let state = UIDevice.current.batteryState
+        charging = state == .charging || state == .full
+    }
+
+    // MARK: - Controles (la misma ruta para la pantalla del celular y para el computador)
+
+    func apply(_ cmd: PhoneCommand) {
+        switch cmd {
+        case .camera(let name):
+            guard name != camera, lenses[name] != nil else { break }
+            camera = name
+            UserDefaults.standard.set(name == "back", forKey: "back")
+            // Lente nuevo: vuelve a 1x y a los automaticos.
+            zoom = 1; torch = false; focusManual = false; exposureLocked = false
+            refreshLens()
+            pushConfig()
+        case .zoom(let value):
+            guard value.isFinite else { break }
+            zoom = Self.tidy(Swift.min(Swift.max(value, minZoom), maxZoom))
+            let factor = deviceZoom
+            onDevice { Self.setZoom($0, factor) }
+        case .torch(let on):
+            torch = on && hasTorch
+            let value = torch
+            onDevice { Self.setTorch($0, value) }
+        case .mic(let on):
+            mic = on
+            UserDefaults.standard.set(on, forKey: "mic")
+            audioQueue.async { self.audioEncoder.muted = !on }
+        case .pause(let on):
+            guard on != paused else { break }
+            paused = on
+            setFlags(live: isStreaming, paused: on)
+            if !on { videoEncoder.requestKeyFrame() }
+        case .focus(let mode):
+            guard mode == "auto" || mode == "manual" else { break }
+            focusManual = mode == "manual"
+            let manual = focusManual
+            onDevice { Self.setFocus($0, manual: manual) }
+        case .lock(let on):
+            exposureLocked = on
+            onDevice { Self.setLock($0, on) }
+        }
+        publishState()
+    }
+
+    /// Ajustes que solo se cambian en el celular.
+    func setResolution(_ o: VideoOption) {
+        wantHeight = o.height
+        UserDefaults.standard.set(o.height, forKey: "resH")
+        refreshLens()
+        pushConfig()
+        publishState()
+    }
+
+    func setFps(_ value: Int) {
+        wantFps = value == 60 ? 60 : 30
+        UserDefaults.standard.set(wantFps, forKey: "fps")
+        refreshLens()
+        pushConfig()
+        publishState()
+    }
+
+    func setQuality(_ q: StreamQuality) {
+        quality = q
+        UserDefaults.standard.set(q.rawValue, forKey: "quality")
+        pushConfig()
+        publishState()
+    }
+
+    // MARK: - Camaras, formatos y zoom
+
+    private var deviceZoom: CGFloat { CGFloat(zoom) * (lenses[camera]?.wideFactor ?? 1) }
+
+    private static func tidy(_ v: Double) -> Double { (v * 100).rounded() / 100 }
+
+    private func loadLenses() {
+        var found = [String: Lens]()
+        if let l = Self.discover(.back) { found["back"] = l }
+        if let l = Self.discover(.front) { found["front"] = l }
+        lenses = found
+        cameras = ["back", "front"].filter { found[$0] != nil }
+        if lenses[camera] == nil, let first = cameras.first { camera = first }
+    }
+
+    /// Trasera: el dispositivo virtual que incluya el ultra gran angular, para que 0,5x sea solo un factor de zoom.
+    private static func discover(_ position: AVCaptureDevice.Position) -> Lens? {
+        let types: [AVCaptureDevice.DeviceType] = position == .back
+            ? [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera]
+            : [.builtInWideAngleCamera]
+        let all = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: position).devices
+        var chosen: AVCaptureDevice?
+        for t in types {
+            if let d = all.first(where: { $0.deviceType == t }) { chosen = d; break }
+        }
+        guard let device = chosen else { return nil }
+        var wide: CGFloat = 1
+        var tele: Double?
+        let switches = device.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat($0.doubleValue) }
+        if device.deviceType == .builtInTripleCamera || device.deviceType == .builtInDualWideCamera {
+            // El primer lente es el ultra gran angular: 1.0 de AVFoundation es 0,5x y el primer cambio es el 1x.
+            if let first = switches.first, first > 1 { wide = first }
+            if switches.count > 1 { tele = Double(switches[1] / wide) }
+        } else if device.deviceType == .builtInDualCamera, let first = switches.first {
+            tele = Double(first)
+        }
+        return Lens(device: device, wideFactor: wide, tele: tele, options: options(for: device))
+    }
+
+    private static func dimensions(_ f: AVCaptureDevice.Format) -> (Int, Int) {
+        let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+        return (Int(d.width), Int(d.height))
+    }
+
+    private static func maxFps(_ f: AVCaptureDevice.Format) -> Double {
+        f.videoSupportedFrameRateRanges.map { $0.maxFrameRate }.max() ?? 0
+    }
+
+    /// 16:9, 8 bits (lo que entra al codificador H.264) y al menos 30 fps.
+    private static func usable(_ f: AVCaptureDevice.Format) -> Bool {
+        let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+        guard sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            || sub == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return false }
+        let (w, h) = dimensions(f)
+        guard h >= 360, abs(w * 9 - h * 16) * 100 <= w * 9 else { return false }
+        return maxFps(f) >= 29.9
+    }
+
+    private static func options(for device: AVCaptureDevice) -> [VideoOption] {
+        var widest = [Int: Int]()      // alto -> ancho
+        for f in device.formats where usable(f) {
+            let (w, h) = dimensions(f)
+            widest[h] = Swift.max(widest[h] ?? 0, w)
+        }
+        var out = [VideoOption]()
+        for (h, w) in widest {
+            let top = device.formats.filter { usable($0) && dimensions($0) == (w, h) }.map { maxFps($0) }.max() ?? 30
+            out.append(VideoOption(width: w, height: h, fpsChoices: top >= 59.9 ? [30, 60] : [30]))
+        }
+        return out.sorted { $0.height > $1.height }
+    }
+
+    /// Formato para esa resolucion y fps: de 8 bits "video range" y con el tope de fps mas ajustado.
+    private static func pickFormat(_ device: AVCaptureDevice, _ o: VideoOption, fps: Int) -> AVCaptureDevice.Format? {
+        func score(_ f: AVCaptureDevice.Format) -> Double {
+            let sub = CMFormatDescriptionGetMediaSubType(f.formatDescription)
+            return (sub == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ? 0 : 1000) + maxFps(f)
+        }
+        var best: AVCaptureDevice.Format?
+        for f in device.formats where usable(f) && dimensions(f) == (o.width, o.height) && maxFps(f) >= Double(fps) - 0.1 {
+            if let b = best, score(b) <= score(f) { continue }
+            best = f
+        }
+        return best
+    }
+
+    /// Recalcula lo que depende de la camara y del formato: opciones, formato activo y limites de zoom.
+    private func refreshLens() {
+        guard let lens = lenses[camera] else { return }
+        options = lens.options
+        let want = wantHeight
+        let chosen = lens.options.first(where: { $0.height == want })
+            ?? lens.options.first(where: { $0.height < want })
+            ?? lens.options.first
+        option = chosen
+        if let chosen {
+            fps = chosen.fpsChoices.contains(wantFps) ? wantFps : 30
+            format = Self.pickFormat(lens.device, chosen, fps: fps)
+        } else {
+            fps = 30
+            format = nil
+        }
+        hasTorch = lens.device.hasTorch
+        if !hasTorch { torch = false }
+
+        let wide = lens.wideFactor
+        let active = format ?? lens.device.activeFormat
+        minZoom = Self.tidy(Double(lens.device.minAvailableVideoZoomFactor / wide))
+        // El zoom digital se limita a 10x: mas alla no sirve para una webcam.
+        maxZoom = Self.tidy(Swift.max(1, Swift.min(Double(active.videoMaxZoomFactor / wide), 10)))
+        if minZoom > 1 { minZoom = 1 }
+        var list = [Double]()
+        if minZoom < 0.95 { list.append(minZoom) }
+        list.append(1)
+        if maxZoom >= 2 { list.append(2) }
+        if let tele = lens.tele, tele > 2.4, tele <= maxZoom { list.append(Self.tidy(tele)) }
+        zooms = list
+        zoom = Self.tidy(Swift.min(Swift.max(zoom, minZoom), maxZoom))
+    }
+
+    // MARK: - Estado hacia el computador
+
+    private func setFlags(live: Bool, paused: Bool) {
+        flagLock.lock(); self.live = live; videoPaused = paused; flagLock.unlock()
+    }
+
+    private func currentSnapshot() -> (state: PhoneState, paused: Bool, live: Bool) {
+        flagLock.lock(); defer { flagLock.unlock() }
+        return (snapshot, videoPaused, live)
+    }
+
+    /// Guarda el estado actual y, si cambio y se esta transmitiendo, lo envia de inmediato.
+    private func publishState() {
+        let state = PhoneState(v: 1, name: UIDevice.current.name, platform: "ios", battery: battery,
+                               camera: camera, cameras: cameras,
+                               zoom: zoom, minZoom: minZoom, maxZoom: maxZoom, zooms: zooms,
+                               torch: torch, hasTorch: hasTorch, mic: mic, paused: paused,
+                               focus: focusManual ? "manual" : "auto", lock: exposureLocked,
+                               width: option?.width ?? 0, height: option?.height ?? 0, fps: fps, mbps: mbps)
+        flagLock.lock()
+        let changed = state != snapshot
+        snapshot = state
+        flagLock.unlock()
+        guard changed, isStreaming else { return }
+        outLock.lock(); defer { outLock.unlock() }
+        server.send(mux.statePackets(state), keyFrame: false)
+    }
 
     // MARK: - Captura (en sessionQueue)
 
-    private func configure() {
+    private func pushConfig() {
+        guard cameraAllowed, let lens = lenses[camera] else { return }
+        let cfg = Config(device: lens.device, format: format, fps: fps, zoomFactor: deviceZoom,
+                         torch: torch, focusManual: focusManual, locked: exposureLocked,
+                         bitrate: Swift.max(mbps, 2) * 1_000_000, encode: isStreaming)
+        sessionQueue.async { self.configureSession(cfg) }
+    }
+
+    private func onDevice(_ body: @escaping (AVCaptureDevice) -> Void) {
+        sessionQueue.async {
+            guard let device = self.videoInput?.device, (try? device.lockForConfiguration()) != nil else { return }
+            body(device)
+            device.unlockForConfiguration()
+        }
+    }
+
+    // Los cuatro ajustes siguientes exigen el dispositivo bloqueado con lockForConfiguration.
+
+    private static func setZoom(_ d: AVCaptureDevice, _ factor: CGFloat) {
+        let top = Swift.min(d.maxAvailableVideoZoomFactor, d.activeFormat.videoMaxZoomFactor)
+        let low = d.minAvailableVideoZoomFactor
+        d.videoZoomFactor = Swift.max(low, Swift.min(factor, Swift.max(top, low)))
+    }
+
+    private static func setTorch(_ d: AVCaptureDevice, _ on: Bool) {
+        guard d.hasTorch, d.isTorchAvailable else { return }
+        let mode: AVCaptureDevice.TorchMode = on ? .on : .off
+        if d.isTorchModeSupported(mode), d.torchMode != mode { d.torchMode = mode }
+    }
+
+    private static func setFocus(_ d: AVCaptureDevice, manual: Bool) {
+        let mode: AVCaptureDevice.FocusMode = manual ? .locked : .continuousAutoFocus
+        if d.isFocusModeSupported(mode) { d.focusMode = mode }
+    }
+
+    private static func setLock(_ d: AVCaptureDevice, _ locked: Bool) {
+        let exposure: AVCaptureDevice.ExposureMode = locked ? .locked : .continuousAutoExposure
+        if d.isExposureModeSupported(exposure) { d.exposureMode = exposure }
+        let white: AVCaptureDevice.WhiteBalanceMode = locked ? .locked : .continuousAutoWhiteBalance
+        if d.isWhiteBalanceModeSupported(white) { d.whiteBalanceMode = white }
+    }
+
+    private func configureSession(_ cfg: Config) {
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        session.inputs.forEach { session.removeInput($0) }
-
-        let position: AVCaptureDevice.Position = useBackCamera ? .back : .front
-        guard let camera = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
-              let camInput = try? AVCaptureDeviceInput(device: camera), session.canAddInput(camInput) else {
-            DispatchQueue.main.async { self.errorMessage = "No se pudo abrir la camara." }
-            return
+        if videoInput == nil || videoInput?.device.uniqueID != cfg.device.uniqueID {
+            if let old = videoInput { session.removeInput(old); videoInput = nil }
+            guard let input = try? AVCaptureDeviceInput(device: cfg.device), session.canAddInput(input) else {
+                session.commitConfiguration()
+                DispatchQueue.main.async { self.errorMessage = "No se pudo abrir la cámara." }
+                return
+            }
+            session.addInput(input)
+            videoInput = input
         }
-        session.addInput(camInput)
-        if let mic = AVCaptureDevice.default(for: .audio), let micInput = try? AVCaptureDeviceInput(device: mic),
-           session.canAddInput(micInput) {
-            session.addInput(micInput)
+        if audioInput == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+           let micDevice = AVCaptureDevice.default(for: .audio),
+           let input = try? AVCaptureDeviceInput(device: micDevice), session.canAddInput(input) {
+            session.addInput(input)
+            audioInput = input
         }
-        var res = resolution
-        if !session.canSetSessionPreset(res.preset) {
-            // Esta camara (p. ej. la frontal) no llega a esa resolucion: usa la mayor disponible.
-            res = StreamResolution.allCases.first { $0.rawValue < resolution.rawValue && session.canSetSessionPreset($0.preset) } ?? .p720
-        }
-        session.sessionPreset = res.preset
-
         if !outputsAdded {
             videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
             videoOutput.alwaysDiscardsLateVideoFrames = true
@@ -202,33 +586,52 @@ final class CameraStreamer: NSObject, ObservableObject,
             }
             if conn.isVideoMirroringSupported { conn.automaticallyAdjustsVideoMirroring = false; conn.isVideoMirrored = false }
         }
-        if (try? camera.lockForConfiguration()) != nil {
-            let d = CMTime(value: 1, timescale: CMTimeScale(fps))
-            let ranges = camera.activeFormat.videoSupportedFrameRateRanges
+
+        let device = cfg.device
+        if (try? device.lockForConfiguration()) != nil {
+            // Fijar activeFormat pasa la sesion a "inputPriority": manda el formato y no un preset.
+            if let f = cfg.format, device.activeFormat != f { device.activeFormat = f }
+            let d = CMTime(value: 1, timescale: CMTimeScale(cfg.fps))
+            let ranges = device.activeFormat.videoSupportedFrameRateRanges
             if ranges.contains(where: { $0.minFrameDuration <= d && d <= $0.maxFrameDuration }) {
-                camera.activeVideoMinFrameDuration = d
-                camera.activeVideoMaxFrameDuration = d
+                device.activeVideoMinFrameDuration = d
+                device.activeVideoMaxFrameDuration = d
             }
-            if camera.isFocusModeSupported(.continuousAutoFocus) { camera.focusMode = .continuousAutoFocus }
-            camera.unlockForConfiguration()
+            Self.setZoom(device, cfg.zoomFactor)
+            Self.setFocus(device, manual: cfg.focusManual)
+            Self.setLock(device, cfg.locked)
+            Self.setTorch(device, cfg.torch)
+            device.unlockForConfiguration()
         }
-        let (w, h) = res.size
-        if res != resolution {
-            DispatchQueue.main.async { self.errorMessage = "Esta camara llega hasta \(res.label): se usa \(res.label)." }
+        session.commitConfiguration()
+
+        if cfg.encode {
+            let (w, h) = Self.dimensions(device.activeFormat)
+            videoEncoder.configure(width: Int32(w), height: Int32(h), fps: cfg.fps, bitrate: cfg.bitrate)
+            videoEncoder.requestKeyFrame()
+        } else {
+            videoEncoder.invalidate()
         }
-        videoEncoder.configure(width: Int32(w), height: Int32(h), fps: fps, bitrate: bitrateMbps * 1_000_000)
-        videoEncoder.requestKeyFrame()
+        DispatchQueue.main.async { self.revision += 1 }
     }
 
     // MARK: - Muestras
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let snap = currentFlags()
+        guard snap.live else { return }
         if output === videoOutput {
-            guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            // En pausa no se envia video; el audio sigue.
+            guard !snap.paused, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
             videoEncoder.encode(pb, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         } else if output === audioOutput {
             audioEncoder.encode(sampleBuffer)
         }
+    }
+
+    private func currentFlags() -> (live: Bool, paused: Bool) {
+        flagLock.lock(); defer { flagLock.unlock() }
+        return (live, videoPaused)
     }
 }
 

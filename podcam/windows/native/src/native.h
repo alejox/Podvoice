@@ -21,6 +21,17 @@ PC_API void pc_vdec_source_size(void* dec, int32_t* width, int32_t* height);
 // Si se activa, cada frame decodificado se envia a la camara virtual.
 PC_API void pc_vdec_set_vcam_output(void* dec, int32_t enabled);
 
+// Ajustes de imagen (se aplican al frame decodificado: vista previa y camara virtual). Todo int32.
+struct PcAdjust {
+    int32_t exp, con, sat, temp, tint;  // -100..100, 0 = sin cambio
+    int32_t vignette;                   // 0..100
+    int32_t zoomPermille;               // 1000 = 1,0x (hasta 4000)
+    int32_t mirror;                     // 0/1
+    int32_t rotate;                     // 0/90/180/270 (dentro del mismo tamano, con bandas negras)
+};
+// Se puede llamar desde cualquier hilo; vale a partir del frame siguiente. Con todo en neutro no se procesa nada.
+PC_API void pc_vdec_set_adjust(void* dec, const PcAdjust* adjust);
+
 // ---- Audio: AAC crudo -> PCM float32 intercalado ----
 PC_API void* pc_adec_create();
 PC_API void pc_adec_destroy(void* dec);

@@ -31,12 +31,15 @@ public final class TSMuxer {
         lock.lock(); self.sampleRate = sampleRate; self.channels = channels; lock.unlock()
     }
 
-    /// `au` en Annex B (con start codes).
-    public func muxVideo(_ au: Data, ptsUs: Int64, keyFrame: Bool) -> Data {
+    /// `au` en Annex B (con start codes). Si se pasa `state`, en los keyframes va justo despues de PAT/PMT.
+    public func muxVideo(_ au: Data, ptsUs: Int64, keyFrame: Bool, state: PhoneState? = nil) -> Data {
         lock.lock(); defer { lock.unlock() }
         var out = Data(capacity: au.count + au.count / 160 * 8 + 1024)
         let pts = to90k(ptsUs)
-        if keyFrame { out.append(psiLocked()) }
+        if keyFrame {
+            out.append(psiLocked())
+            if let state { out.append(statePacketsLocked(state)) }
+        }
         var payload = Data(capacity: au.count + 64)
         let types = H264.nalTypes(au)
         if types.first != 9 { payload.append(contentsOf: [0, 0, 0, 1, 0x09, 0xF0]) }
@@ -57,6 +60,31 @@ public final class TSMuxer {
     }
 
     public func psi() -> Data { lock.lock(); defer { lock.unlock() }; return psiLocked() }
+
+    /// Estado del celular en paquetes TS completos del PID 0x0120 (vacio si no se puede codificar).
+    public func statePackets(_ state: PhoneState) -> Data {
+        lock.lock(); defer { lock.unlock() }
+        return statePacketsLocked(state)
+    }
+
+    private func statePacketsLocked(_ state: PhoneState) -> Data {
+        guard let msg = StatePacket.message(state) else { return Data() }
+        let pid = StatePacket.pid
+        var out = Data(capacity: (msg.count / 184 + 1) * 188)
+        var off = 0
+        while off < msg.count {
+            var p = [UInt8](repeating: 0xFF, count: 188)
+            p[0] = 0x47
+            p[1] = (off == 0 ? 0x40 : 0) | UInt8((pid >> 8) & 0x1F)
+            p[2] = UInt8(pid & 0xFF)
+            p[3] = 0x10 | nextCC(pid)  // solo payload
+            let n = min(184, msg.count - off)
+            for k in 0..<n { p[4 + k] = msg[off + k] }
+            out.append(contentsOf: p)
+            off += n
+        }
+        return out
+    }
 
     private func psiLocked() -> Data {
         var out = Data(capacity: 376)

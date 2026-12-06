@@ -2,21 +2,25 @@ namespace Podcam.Core;
 
 /// <summary>
 /// Demuxer MPEG-TS incremental (mismo formato que generan las apps Android e iOS):
-/// entrega access units H.264 (Annex B) y frames ADTS con su PTS en microsegundos.
+/// entrega access units H.264 (Annex B) y frames ADTS con su PTS en microsegundos, y el estado del
+/// celular (PID 0x0120, fuera del PMT) cuando la app del celular lo envia.
 /// </summary>
 public sealed class TsDemuxer
 {
     public event Action<byte[], long, bool>? Video;   // (annexB, ptsUs, keyFrame)
     public event Action<byte[], long>? Audio;         // (adts, ptsUs)
+    public event Action<PhoneState>? State;           // estado del celular (JSON valido)
 
     private byte[] _buf = new byte[0];
     private int _len;
     private int? _pmtPid, _videoPid, _audioPid;
     private readonly Dictionary<int, (MemoryStream data, long? pts)> _pes = new();
+    private byte[]? _state;      // mensaje de estado en curso
+    private int _stateGot, _stateCc;
 
     public void Reset()
     {
-        _len = 0; _pmtPid = _videoPid = _audioPid = null; _pes.Clear();
+        _len = 0; _pmtPid = _videoPid = _audioPid = null; _pes.Clear(); _state = null;
     }
 
     public void Feed(ReadOnlySpan<byte> bytes)
@@ -50,6 +54,7 @@ public sealed class TsDemuxer
         if ((afc & 1) == 0 || i >= 188) return;
         var payload = p[i..];
 
+        if (pid == PhoneState.Pid) { ParseState(pusi, p[3] & 0x0F, payload); return; }
         if (pid == 0) { if (pusi) ParsePat(payload); return; }
         if (pid == _pmtPid) { if (pusi) ParsePmt(payload); return; }
         if (pid != _videoPid && pid != _audioPid) return;
@@ -68,6 +73,34 @@ public sealed class TsDemuxer
             _pes[pid] = (ms, pts);
         }
         else if (_pes.TryGetValue(pid, out var e)) e.data.Write(payload);
+    }
+
+    // Estado del celular: "PCS1" + longitud (2 bytes) + JSON, repartido en uno o varios paquetes.
+    private void ParseState(bool pusi, int cc, ReadOnlySpan<byte> payload)
+    {
+        if (pusi)
+        {
+            _state = null;
+            if (payload.Length < 6 || payload[0] != 0x50 || payload[1] != 0x43 || payload[2] != 0x53 || payload[3] != 0x31) return;
+            int len = (payload[4] << 8) | payload[5];
+            if (len == 0 || len > PhoneState.MaxJsonBytes) return;
+            _state = new byte[len];
+            _stateGot = 0;
+            payload = payload[6..];
+        }
+        else
+        {
+            if (_state == null) return;
+            if (cc != ((_stateCc + 1) & 0x0F)) { _state = null; return; }  // se perdio un paquete
+        }
+        _stateCc = cc;
+        int n = Math.Min(payload.Length, _state.Length - _stateGot);
+        payload[..n].CopyTo(_state.AsSpan(_stateGot));
+        _stateGot += n;
+        if (_stateGot < _state.Length) return;
+        var done = _state;
+        _state = null;
+        if (PhoneState.Parse(done) is { } st) State?.Invoke(st);
     }
 
     private void Emit(int pid)

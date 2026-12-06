@@ -13,6 +13,7 @@
 #include <mutex>
 #include <vector>
 
+#include "adjust.h"
 #include "native.h"
 #include "shared_frame.h"
 
@@ -78,12 +79,14 @@ struct VideoDecoder {
     UINT32 width = 0, height = 0;          // tamano visible
     UINT32 codedHeight = 0;                // con relleno (p.ej. 1088)
     std::vector<uint8_t> nv12;             // ultimo frame NV12 1920x1080
-    std::vector<uint8_t> source;           // ultimo frame NV12 al tamano original
-    LONG sourcePitch = 0;
     std::mutex lock;
     bool hasFrame = false;
     bool newPreview = false;
     std::atomic<bool> vcam{false};
+    std::mutex adjustLock;                 // protege `adjust` (lo cambia la interfaz desde otro hilo)
+    Adjust adjust;                         // ajustes pedidos, ya saneados
+    AdjustTables tables;                   // solo las toca el hilo que decodifica
+    std::vector<uint8_t> work;             // frame intermedio de los ajustes (solo el hilo que decodifica)
 
     HRESULT Init() {
         HRESULT hr = CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&mft));
@@ -170,16 +173,49 @@ struct VideoDecoder {
         UINT32 coded = codedHeight >= height ? codedHeight : height;
         const uint8_t* y = p;
         const uint8_t* uv = p + (size_t)pitch * coded;
+        Adjust a;
+        {
+            std::lock_guard<std::mutex> g(adjustLock);
+            a = adjust;
+        }
+        uint8_t* ny = nv12.data();
+        uint8_t* nuv = ny + kFrameWidth * kFrameHeight;
+        // Ajustes de imagen: a la resolucion original si la camara virtual esta en uso; si no, basta con 1080p.
+        // Lo pesado se hace sobre `work` antes de tomar el lock que comparte la vista previa.
+        bool adjusted = false, adjustedFull = false;
+        bool wantFull = vcam && width <= kMaxFrameWidth && height <= kMaxFrameHeight && !AdjustIsNeutral(a) && pc_vcam_in_use() == 1;
+        if (wantFull && tables.Prepare(a, width, height)) {
+            const size_t ySize = (size_t)width * height;
+            work.resize(ySize * 3 / 2);
+            tables.Apply(y, (size_t)pitch, uv, (size_t)pitch, work.data(), work.data() + ySize);
+            adjusted = adjustedFull = true;
+        } else if (tables.Prepare(a, kFrameWidth, kFrameHeight)) {
+            work.resize(kNv12Size);
+            ScaleNv12(y, pitch, uv, pitch, width, height, work.data(), kFrameWidth, work.data() + kFrameWidth * kFrameHeight,
+                      kFrameWidth, kFrameWidth, kFrameHeight);
+            adjusted = true;
+        }
         {
             std::lock_guard<std::mutex> g(lock);
-            ScaleNv12(y, pitch, uv, pitch, width, height, nv12.data(), kFrameWidth, nv12.data() + kFrameWidth * kFrameHeight,
-                      kFrameWidth, kFrameWidth, kFrameHeight);
+            if (adjustedFull)
+                ScaleNv12(work.data(), (LONG)width, work.data() + (size_t)width * height, (LONG)width, width, height,
+                          ny, kFrameWidth, nuv, kFrameWidth, kFrameWidth, kFrameHeight);
+            else if (adjusted)
+                tables.Apply(work.data(), kFrameWidth, work.data() + kFrameWidth * kFrameHeight, kFrameWidth, ny, nuv);
+            else
+                ScaleNv12(y, pitch, uv, pitch, width, height, ny, kFrameWidth, nuv, kFrameWidth, kFrameWidth, kFrameHeight);
             hasFrame = true;
             newPreview = true;
         }
         // A la camara virtual va el frame a la resolucion original (hasta 4K); si es mayor, el de 1080p.
-        if (vcam && !VcamWriteNv12(y, (uint32_t)pitch, uv, (uint32_t)pitch, width, height))
-            VcamWriteNv12(nv12.data(), kFrameWidth, nv12.data() + kFrameWidth * kFrameHeight, kFrameWidth, kFrameWidth, kFrameHeight);
+        if (vcam) {
+            int32_t written = 0;
+            if (adjustedFull)
+                written = VcamWriteNv12(work.data(), width, work.data() + (size_t)width * height, width, width, height);
+            else if (!adjusted)
+                written = VcamWriteNv12(y, (uint32_t)pitch, uv, (uint32_t)pitch, width, height);
+            if (!written) VcamWriteNv12(ny, kFrameWidth, nuv, kFrameWidth, kFrameWidth, kFrameHeight);
+        }
         if (locked2d) b2d->Unlock2D(); else buf->Unlock();
         return S_OK;
     }
@@ -345,6 +381,18 @@ PC_API void pc_vdec_source_size(void* dec, int32_t* width, int32_t* height) {
 }
 
 PC_API void pc_vdec_set_vcam_output(void* dec, int32_t enabled) { static_cast<VideoDecoder*>(dec)->vcam = enabled != 0; }
+
+PC_API void pc_vdec_set_adjust(void* dec, const PcAdjust* adjust) {
+    auto d = static_cast<VideoDecoder*>(dec);
+    Adjust a;  // neutro
+    if (adjust) {
+        a.exp = adjust->exp; a.con = adjust->con; a.sat = adjust->sat; a.temp = adjust->temp; a.tint = adjust->tint;
+        a.vignette = adjust->vignette; a.zoomPermille = adjust->zoomPermille; a.mirror = adjust->mirror; a.rotate = adjust->rotate;
+    }
+    a = SanitizeAdjust(a);
+    std::lock_guard<std::mutex> g(d->adjustLock);
+    d->adjust = a;
+}
 
 PC_API void* pc_adec_create() { return new AudioDecoder(); }
 PC_API void pc_adec_destroy(void* dec) { delete static_cast<AudioDecoder*>(dec); }

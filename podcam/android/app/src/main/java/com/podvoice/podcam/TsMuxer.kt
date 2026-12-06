@@ -14,6 +14,10 @@ class TsMuxer(
         const val PMT_PID = 0x1000
         const val VIDEO_PID = 0x100
         const val AUDIO_PID = 0x101
+        /** Estado del celular para el control remoto; no figura en el PMT (OBS/ffmpeg lo ignoran). */
+        const val STATE_PID = 0x120
+        const val MAX_STATE_JSON = 4096
+        private val STATE_MAGIC = byteArrayOf(0x50, 0x43, 0x53, 0x31) // "PCS1"
         private const val PTS_OFFSET_90K = 90_000L // 1 s para que el audio previo al video no quede negativo
         private val AUD = byteArrayOf(0, 0, 0, 1, 0x09, 0xF0.toByte())
         private val SAMPLE_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
@@ -23,13 +27,16 @@ class TsMuxer(
     private var baseUs = Long.MIN_VALUE
     private var videoConfig: ByteArray? = null // SPS + PPS en Annex B
 
+    /** JSON de estado (UTF-8) que acompana a cada keyframe; null = no se envia. */
+    @Volatile var state: ByteArray? = null
+
     fun setVideoConfig(csd: ByteArray) { videoConfig = csd }
 
     @Synchronized
     fun muxVideo(au: ByteArray, ptsUs: Long, keyFrame: Boolean): ByteArray {
         val out = ByteArrayOutputStream(au.size + au.size / 160 * 8 + 1024)
         val pts = to90k(ptsUs)
-        if (keyFrame) out.write(psi())
+        if (keyFrame) { out.write(psi()); out.write(muxState()) }
         val payload = ByteArrayOutputStream(au.size + 64)
         if (!startsWithAud(au)) payload.write(AUD)
         val cfg = videoConfig
@@ -41,10 +48,44 @@ class TsMuxer(
 
     /** [aac] es un frame AAC crudo (como lo entrega MediaCodec); se le anade cabecera ADTS. */
     @Synchronized
-    fun muxAudio(aac: ByteArray, ptsUs: Long): ByteArray {
-        val out = ByteArrayOutputStream(aac.size + 256)
-        writePes(out, AUDIO_PID, 0xC0, adts(aac.size) + aac, to90k(ptsUs), pcr = null)
+    @JvmOverloads
+    fun muxAudio(aac: ByteArray, ptsUs: Long, withPcr: Boolean = false): ByteArray {
+        val out = ByteArrayOutputStream(aac.size + 448)
+        val pts = to90k(ptsUs)
+        // Con el video en pausa nadie lleva el reloj: va en un paquete sin payload del PID de video.
+        if (withPcr) pcrOnly(out, VIDEO_PID, (pts - 9000).coerceAtLeast(0))
+        writePes(out, AUDIO_PID, 0xC0, adts(aac.size) + aac, pts, pcr = null)
         return out.toByteArray()
+    }
+
+    /** Paquetes de estado con el JSON actual (vacio si no hay). Para enviarlo al cambiar el estado. */
+    @Synchronized
+    fun muxState(): ByteArray = state?.let { statePackets(it) } ?: ByteArray(0)
+
+    /** PAT/PMT + estado: mantiene vivo a un cliente mientras el video esta en pausa. */
+    @Synchronized
+    fun muxKeepAlive(): ByteArray = psi() + muxState()
+
+    /**
+     * Mensaje de estado: "PCS1" + longitud (2 bytes big-endian) + JSON, repartido en paquetes de
+     * solo payload del PID 0x0120. PUSI en el primero; el ultimo se rellena con 0xFF.
+     */
+    @Synchronized
+    fun statePackets(json: ByteArray): ByteArray {
+        if (json.isEmpty() || json.size > MAX_STATE_JSON) return ByteArray(0)
+        val msg = STATE_MAGIC + byteArrayOf((json.size shr 8).toByte(), json.size.toByte()) + json
+        val count = (msg.size + 183) / 184
+        val out = ByteArray(count * 188) { 0xFF.toByte() }
+        for (k in 0 until count) {
+            val o = k * 188
+            out[o] = 0x47
+            out[o + 1] = ((if (k == 0) 0x40 else 0) or ((STATE_PID shr 8) and 0x1F)).toByte()
+            out[o + 2] = STATE_PID.toByte()
+            out[o + 3] = (0x10 or nextCc(STATE_PID)).toByte()
+            val from = k * 184
+            System.arraycopy(msg, from, out, o + 4, minOf(184, msg.size - from))
+        }
+        return out
     }
 
     @Synchronized
@@ -119,6 +160,19 @@ class TsMuxer(
         }
         out.write(data, off, payloadLen)
         return payloadLen
+    }
+
+    /** Paquete solo con campo de adaptacion y PCR (no avanza el contador de continuidad). */
+    private fun pcrOnly(out: ByteArrayOutputStream, pid: Int, pcr: Long) {
+        out.write(0x47)
+        out.write((pid shr 8) and 0x1F)
+        out.write(pid and 0xFF)
+        out.write(0x20 or (((cc[pid] ?: 0) - 1) and 0xF))
+        out.write(183); out.write(0x10)
+        out.write((pcr shr 25).toInt()); out.write((pcr shr 17).toInt())
+        out.write((pcr shr 9).toInt()); out.write((pcr shr 1).toInt())
+        out.write((((pcr and 1) shl 7) or 0x7E).toInt()); out.write(0)
+        repeat(176) { out.write(0xFF) }
     }
 
     private fun section(tableId: Int, idExt: Int, body: ByteArray): ByteArray {

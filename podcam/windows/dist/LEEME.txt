@@ -1,0 +1,12 @@
+PODCAM PARA WINDOWS (version de prueba)
+
+1. Doble clic en "instalar-camara.cmd" (pide permiso de administrador una sola vez).
+   Solo hace falta en Windows 11; en Windows 10 la camara virtual no existe.
+2. Abre Podcam.exe. Si Windows SmartScreen avisa: "Mas informacion" > "Ejecutar de todas formas".
+   Permite el acceso a redes privadas si lo pregunta el Firewall.
+3. En el celular Android abre Podcam y pulsa Iniciar.
+   - WiFi: el celular aparece solo en la lista (misma red), o escribe la IP que muestra la app.
+   - USB: activa la Depuracion USB, descarga "Platform-Tools" de Google y descomprime la
+     carpeta "platform-tools" dentro de esta carpeta (junto a Podcam.exe). Acepta el aviso
+     de depuracion en el celular.
+4. Marca "Camara virtual Podcam" y elige "Podcam" como camara en Zoom, Teams, Meet, OBS...

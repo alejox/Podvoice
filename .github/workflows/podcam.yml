@@ -119,7 +119,7 @@ jobs:
         run: |
           dotnet publish Podcam.App -c Release -o publish/Podcam --self-contained true -p:PublishSingleFile=false
           Copy-Item native/build/Release/*.dll publish/Podcam/
-          Copy-Item ../README.md publish/Podcam/LEEME.md -ErrorAction SilentlyContinue
+          Copy-Item dist/* publish/Podcam/
           Get-ChildItem publish/Podcam | Select-Object -First 50 Name
       - name: Camara virtual (registro + captura)
         run: |

@@ -1,0 +1,2 @@
+dist/*.cmd text eol=crlf
+dist/*.txt text eol=crlf

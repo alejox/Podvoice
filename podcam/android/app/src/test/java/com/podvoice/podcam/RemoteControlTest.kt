@@ -28,7 +28,7 @@ class RemoteControlTest {
 
     @Test
     fun stateFitsInOnePacket() {
-        val json = DeviceState(name = "Pixel 8", battery = 82).toJson().toByteArray(Charsets.UTF_8)
+        val json = "{\"v\":1,\"name\":\"Pixel 8\",\"battery\":82}".toByteArray(Charsets.UTF_8)
         assertTrue(json.size <= 178)
         val ts = TsMuxer().statePackets(json)
         assertEquals(188, ts.size)
@@ -93,17 +93,21 @@ class RemoteControlTest {
         assertEquals(0, key.size % 188)
         assertEquals(0, pid(key, 0))
         assertEquals(TsMuxer.PMT_PID, pid(key, 188))
-        assertEquals(TsMuxer.STATE_PID, pid(key, 376))
-        assertEquals(TsMuxer.VIDEO_PID, pid(key, 564))
+        // El estado real ocupa mas de un paquete: van seguidos y luego empieza el video.
+        val n = (json.size + 6 + 183) / 184
+        assertTrue(n >= 2)
+        for (k in 0 until n) assertEquals(TsMuxer.STATE_PID, pid(key, 376 + k * 188))
+        assertEquals(TsMuxer.VIDEO_PID, pid(key, 376 + n * 188))
         assertArrayEquals(json, reassemble(key))
         val delta = mux.muxVideo(byteArrayOf(0, 0, 0, 1, 0x41, 1), 33_333, false)
         assertTrue((delta.indices step 188).none { pid(delta, it) == TsMuxer.STATE_PID })
         // Al cambiar el estado se envia solo, sin esperar al keyframe.
         val alone = mux.muxState()
-        assertEquals(188, alone.size)
-        assertEquals(1, cc(alone, 0))
+        assertEquals(n * 188, alone.size)
+        assertTrue(pusi(alone, 0))
+        assertEquals(n, cc(alone, 0))
         val keep = mux.muxKeepAlive()
-        assertEquals(listOf(0, TsMuxer.PMT_PID, TsMuxer.STATE_PID), (keep.indices step 188).map { pid(keep, it) })
+        assertEquals(listOf(0, TsMuxer.PMT_PID) + List(n) { TsMuxer.STATE_PID }, (keep.indices step 188).map { pid(keep, it) })
     }
 
     @Test

@@ -1,0 +1,20 @@
+PODCAM EN TU IPHONE, GRATIS, CON XCODE (sin cuenta de pago)
+
+1. Instala Xcode desde la App Store del Mac (gratis). Abrelo una vez y deja que instale
+   sus componentes. En Xcode > Settings > Accounts pulsa "+" y entra con tu Apple ID.
+2. Abre Podcam.xcodeproj (esta en esta carpeta).
+3. Arriba, en el selector de esquema, elige "PodcamiOS" y como destino tu iPhone
+   (conectado por cable, desbloqueado y con "Confiar en este ordenador").
+4. En el panel izquierdo toca "Podcam" (icono azul) > target "PodcamiOS" >
+   "Signing & Capabilities" > Team: elige "Tu Nombre (Personal Team)".
+   Si dice que el identificador no esta disponible, cambia "Bundle Identifier" por algo
+   tuyo, por ejemplo com.tunombre.podcam.
+5. Pulsa el boton Play (Run). La primera vez:
+   - En el iPhone: Ajustes > Privacidad y seguridad > Modo desarrollador > Activar
+     (se reinicia).
+   - En el iPhone: Ajustes > General > VPN y gestion de dispositivos > tu Apple ID > Confiar.
+   - Vuelve a pulsar Play en Xcode.
+6. En el iPhone abre Podcam, acepta camara, microfono y red local, y pulsa Iniciar.
+7. En el Mac abre la app Podcam y elige el iPhone en la lista (WiFi o cable).
+
+Con Apple ID gratis la app funciona 7 dias; para renovarla vuelve a pulsar Play en Xcode.

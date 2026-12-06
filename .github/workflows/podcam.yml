@@ -70,6 +70,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$IOSAPP" "$RUNNER_TEMP/ipa/Payload/"
           (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/Podcam-0.1.0-ios-sin-firmar.ipa" Payload)
+
+          # Proyecto Xcode listo para instalar en el iPhone con un Apple ID gratis.
+          mkdir -p "$RUNNER_TEMP/xc"
+          rsync -a --exclude .build --exclude '*.xcuserstate' --exclude xcuserdata ./ "$RUNNER_TEMP/xc/Podcam-iPhone/"
+          cp dist/COMO-INSTALAR-EN-IPHONE.txt "$RUNNER_TEMP/xc/Podcam-iPhone/"
+          (cd "$RUNNER_TEMP/xc" && zip -qry "$RUNNER_TEMP/out/Podcam-0.1.0-iphone-xcode.zip" Podcam-iPhone)
           ls -la "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         with:
@@ -171,7 +177,8 @@ jobs:
           Version de prueba de Podcam (compilada automaticamente desde la rama de desarrollo).
 
           - **Mac:** `Podcam-0.1.0-mac.dmg` - sin firma de Apple: abrir con clic derecho > Abrir. La camara virtual necesita la firma de Apple Developer.
-          - **iPhone:** `Podcam-0.1.0-ios-sin-firmar.ipa` - se instala firmandolo con tu Apple ID (Sideloadly o AltStore) o desde Xcode.
+          - **iPhone (gratis):** `Podcam-0.1.0-iphone-xcode.zip` - proyecto de Xcode: abrelo en el Mac y pulsa Run con tu Apple ID (instrucciones dentro).
+          - **iPhone (sin firmar):** `Podcam-0.1.0-ios-sin-firmar.ipa` - para firmarlo con otra herramienta.
           - **Android:** `Podcam-0.1.0-android.apk`
           - **Windows:** `Podcam-0.1.0-windows.zip` - la camara virtual requiere Windows 11 y registrar `podcam_vcam.dll` como administrador.
           EOF

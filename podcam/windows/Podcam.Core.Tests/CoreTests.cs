@@ -99,3 +99,42 @@ public class CoreTests
         Assert.Equal(1, q[5]);
     }
 }
+
+public class RelayTests
+{
+    [Fact]
+    public void FindsPatAlignedToPackets()
+    {
+        var ts = File.ReadAllBytes("android-sample.ts");
+        int first = Podcam.Core.TsRelay.PatOffset(ts, 0);
+        Assert.True(first >= 0 && first % 188 == 0);
+        Assert.Equal(0, ts[first + 1] & 0x1F);
+        // Un trozo que empieza a mitad de paquete: el PAT siguiente debe quedar alineado.
+        int cut = 50;
+        int i = Podcam.Core.TsRelay.PatOffset(ts.AsSpan(cut), 50);
+        Assert.True(i > 0);
+        Assert.Equal(0, (cut + i) % 188);
+        Assert.Equal(0x47, ts[cut + i]);
+    }
+
+    [Fact]
+    public void RelaysStreamFromKeyframe()
+    {
+        using var relay = new Podcam.Core.TsRelay();
+        relay.Start();
+        Assert.Null(relay.Error);
+        using var client = new System.Net.Sockets.TcpClient("127.0.0.1", Podcam.Core.TsRelay.Port);
+        for (int t = 0; t < 50 && relay.ClientCount == 0; t++) Thread.Sleep(20);
+        var ts = File.ReadAllBytes("android-sample.ts");
+        relay.ResetStream();
+        for (int off = 0; off < ts.Length; off += 1000) relay.Feed(ts.AsSpan(off, Math.Min(1000, ts.Length - off)));
+        var got = new MemoryStream();
+        var buf = new byte[65536];
+        client.ReceiveTimeout = 2000;
+        var stream = client.GetStream();
+        try { while (got.Length < ts.Length - Podcam.Core.TsRelay.PatOffset(ts, 0)) { int n = stream.Read(buf); if (n <= 0) break; got.Write(buf, 0, n); } } catch (IOException) { }
+        var expected = ts[Podcam.Core.TsRelay.PatOffset(ts, 0)..];  // empieza en el primer PAT/keyframe
+        Assert.Equal(expected.Length, got.Length);
+        Assert.Equal(expected, got.ToArray());
+    }
+}

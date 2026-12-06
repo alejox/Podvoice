@@ -39,6 +39,7 @@ struct PreviewView: UIViewRepresentable {
 struct ContentView: View {
     @StateObject private var streamer = CameraStreamer()
     @State private var dimmed = false
+    @State private var savedBrightness: CGFloat = 0.5
     @State private var addresses = NetworkInfo.addresses()
 
     var body: some View {
@@ -55,8 +56,11 @@ struct ContentView: View {
 
             if dimmed {
                 Color.black.ignoresSafeArea()
-                    .overlay(Text("Transmitiendo · toca para volver").foregroundStyle(.gray))
-                    .onTapGesture { dimmed = false; UIScreen.main.brightness = 0.5 }
+                    .overlay(VStack(spacing: 6) {
+                        Text("Transmitiendo con la pantalla negra")
+                        Text("Toca para volver").font(.caption)
+                    }.foregroundStyle(Color(white: 0.25)))
+                    .onTapGesture { dimmed = false; UIScreen.main.brightness = savedBrightness }
             }
         }
         .preferredColorScheme(.dark)
@@ -79,12 +83,17 @@ struct ContentView: View {
                 }.pickerStyle(.segmented)
 
                 Picker("Resolucion", selection: $streamer.resolution) {
-                    ForEach(StreamResolution.allCases) { Text($0.label).tag($0) }
+                    ForEach(streamer.supportedResolutions) { Text($0.label).tag($0) }
                 }.pickerStyle(.segmented)
 
+                Text("Calidad (Mbps)").font(.caption).foregroundStyle(.secondary)
                 Picker("Calidad", selection: $streamer.bitrateMbps) {
-                    ForEach([4, 8, 12, 16], id: \.self) { Text("\($0) Mbps").tag($0) }
+                    ForEach([4, 8, 16, 30, 50], id: \.self) { Text("\($0)").tag($0) }
                 }.pickerStyle(.segmented)
+                if streamer.resolution == .p2160 {
+                    Text("4K: usa cable USB o 30 Mbps o mas por WiFi rapido.")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
 
                 Toggle("Microfono", isOn: $streamer.micEnabled)
 
@@ -98,8 +107,12 @@ struct ContentView: View {
                 .tint(Color(red: 0.9, green: 0.28, blue: 0.3))
 
                 if streamer.isStreaming {
-                    Button("Atenuar pantalla") { dimmed = true; UIScreen.main.brightness = 0.01 }
-                        .frame(maxWidth: .infinity)
+                    Button("Pantalla negra (en vez de bloquear)") {
+                        savedBrightness = UIScreen.main.brightness
+                        dimmed = true
+                        UIScreen.main.brightness = 0
+                    }
+                    .frame(maxWidth: .infinity)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -108,7 +121,7 @@ struct ContentView: View {
                     ForEach(addresses, id: \.self) { ip in
                         Text("• WiFi: \(ip):\(String(PodcamProtocol.port))").font(.caption.monospaced())
                     }
-                    Text("Manten Podcam abierta: iOS no permite usar la camara en segundo plano.")
+                    Text("iOS apaga la camara si bloqueas el iPhone o cambias de app. Usa \"Pantalla negra\" para ahorrar bateria; si lo bloqueas, al volver a Podcam el PC se reconecta solo.")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .foregroundStyle(.secondary)

@@ -14,6 +14,7 @@ struct PodcamMacApp: App {
                 .environmentObject(model)
                 .environmentObject(model.discovery)
                 .environmentObject(model.camera)
+                .environmentObject(model.relay)
                 .frame(minWidth: 860, minHeight: 480)
         }
     }
@@ -23,6 +24,7 @@ struct PodcamMacApp: App {
 final class AppModel: ObservableObject {
     let discovery = Discovery()
     let camera = VirtualCamera()
+    let relay = TSRelay()
     let display = AVSampleBufferDisplayLayer()
 
     @Published private(set) var connectedTo: PhoneSource?
@@ -39,6 +41,8 @@ final class AppModel: ObservableObject {
     private var frames = 0, bytes = 0
     private var statsTimer: Timer?
     private var generation = 0
+    /// Celular elegido por el usuario: si se corta (p. ej. al bloquear el iPhone) se reintenta solo.
+    private var wanted: PhoneSource?
 
     init() {
         display.videoGravity = .resizeAspect
@@ -47,13 +51,18 @@ final class AppModel: ObservableObject {
         demuxer.onAudio = { [weak self] adts, _ in self?.audio.handle(adts: adts) }
         decoder.onFrame = { [weak self] pb, _ in self?.handleFrame(pb) }
         discovery.start()
+        relay.start()
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateStats() }
     }
 
     func connect(_ source: PhoneSource) {
-        disconnect()
+        generation += 1
+        stream?.cancel()
+        finish(nil)
         generation += 1
         let gen = generation
+        wanted = source
+        relay.resetStream()
         if case .wifi(let host) = source { UserDefaults.standard.set(host, forKey: "host") }
         status = "Conectando a \(source.title)…"
         connectedTo = source
@@ -70,18 +79,19 @@ final class AppModel: ObservableObject {
                     self?.work.async {
                         guard let self, gen == self.generation else { return }
                         self.bytes += data.count
+                        self.relay.feed(data)
                         self.demuxer.feed(data)
                     }
                 }, onClose: { [weak self] reason in
                     DispatchQueue.main.async {
                         guard let self, gen == self.generation else { return }
-                        self.finish(reason.map { "Desconectado: \($0)" } ?? "Desconectado")
+                        self.lost(source, reason.map { "Desconectado: \($0)" } ?? "Desconectado")
                     }
                 })
             } catch {
                 DispatchQueue.main.async {
                     guard gen == self.generation else { return }
-                    self.finish("No se pudo conectar: \(error.localizedDescription)")
+                    self.lost(source, "No se pudo conectar: \(error.localizedDescription)")
                 }
             }
         }
@@ -94,15 +104,29 @@ final class AppModel: ObservableObject {
     }
 
     func disconnect() {
+        wanted = nil
         generation += 1
         stream?.cancel()
         finish("Elige un celular para conectar")
     }
 
-    private func finish(_ message: String) {
+    /// Se corto la conexion sin que el usuario la cerrara: reintenta cada 2 s hasta que vuelva.
+    private func lost(_ source: PhoneSource, _ message: String) {
+        stream?.cancel()
+        finish(nil)
+        connectedTo = source
+        status = "\(message) · reintentando… (abre Podcam en el celular)"
+        let gen = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, gen == self.generation, self.wanted == source else { return }
+            self.connect(source)
+        }
+    }
+
+    private func finish(_ message: String?) {
         stream = nil
         connectedTo = nil
-        status = message
+        if let message { status = message }
         work.async { [weak self] in
             self?.demuxer.reset()
             self?.decoder.invalidate()
@@ -165,6 +189,7 @@ struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var discovery: Discovery
     @EnvironmentObject var camera: VirtualCamera
+    @EnvironmentObject var relay: TSRelay
 
     var body: some View {
         HSplitView {
@@ -212,6 +237,22 @@ struct ContentView: View {
                         Button("Instalar") { camera.install() }
                         Button("Desinstalar") { camera.uninstall() }
                     }
+                }
+            }
+            Section("OBS") {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Fuente multimedia › desmarca Archivo local › Entrada:").font(.caption)
+                    HStack {
+                        Text(TSRelay.url).font(.caption.monospaced()).textSelection(.enabled)
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(TSRelay.url, forType: .string)
+                        } label: { Image(systemName: "doc.on.doc") }
+                        .buttonStyle(.borderless).help("Copiar")
+                    }
+                    Text("Formato de entrada: mpegts").font(.caption)
+                    Text(relay.error ?? (relay.clients > 0 ? "OBS conectado" : "OBS sin conectar"))
+                        .font(.caption2).foregroundStyle(relay.error != nil ? .red : relay.clients > 0 ? .green : .secondary)
                 }
             }
             if model.connectedTo != nil {

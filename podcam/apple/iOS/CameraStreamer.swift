@@ -4,11 +4,22 @@ import PodcamKit
 import UIKit
 
 enum StreamResolution: Int, CaseIterable, Identifiable {
-    case p1080 = 1080, p720 = 720, p540 = 540
+    case p2160 = 2160, p1080 = 1080, p720 = 720, p540 = 540
     var id: Int { rawValue }
-    var label: String { "\(rawValue)p" }
+    var label: String { self == .p2160 ? "4K" : "\(rawValue)p" }
+    var size: (Int, Int) {
+        switch self {
+        case .p2160: return (3840, 2160)
+        case .p1080: return (1920, 1080)
+        case .p720: return (1280, 720)
+        case .p540: return (960, 540)
+        }
+    }
+    /// Bitrate recomendado (Mbps) para esta resolucion.
+    var suggestedMbps: Int { self == .p2160 ? 30 : self == .p1080 ? 12 : 8 }
     var preset: AVCaptureSession.Preset {
         switch self {
+        case .p2160: return .hd4K3840x2160
         case .p1080: return .hd1920x1080
         case .p720: return .hd1280x720
         case .p540: return .iFrame960x540
@@ -29,8 +40,20 @@ final class CameraStreamer: NSObject, ObservableObject,
         didSet { UserDefaults.standard.set(useBackCamera, forKey: "back"); reconfigureIfRunning() }
     }
     @Published var resolution = StreamResolution(rawValue: UserDefaults.standard.integer(forKey: "res")) ?? .p1080 {
-        didSet { UserDefaults.standard.set(resolution.rawValue, forKey: "res"); reconfigureIfRunning() }
+        didSet {
+            UserDefaults.standard.set(resolution.rawValue, forKey: "res")
+            // Al subir a 4K, sube tambien la calidad (8 Mbps en 4K se ve borroso).
+            if resolution == .p2160, bitrateMbps < 20 { bitrateMbps = resolution.suggestedMbps }
+            reconfigureIfRunning()
+        }
     }
+    /// Resoluciones que soportan las camaras de este iPhone (4K en la mayoria desde el iPhone 6s).
+    let supportedResolutions: [StreamResolution] = {
+        let cams = [AVCaptureDevice.Position.back, .front].compactMap {
+            AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: $0)
+        }
+        return StreamResolution.allCases.filter { r in cams.contains { $0.supportsSessionPreset(r.preset) } }
+    }()
     @Published var bitrateMbps = (UserDefaults.standard.object(forKey: "mbps") as? Int) ?? 8 {
         didSet { UserDefaults.standard.set(bitrateMbps, forKey: "mbps"); reconfigureIfRunning() }
     }
@@ -71,6 +94,22 @@ final class CameraStreamer: NSObject, ObservableObject,
                                                name: AVCaptureSession.wasInterruptedNotification, object: session)
         NotificationCenter.default.addObserver(self, selector: #selector(interruptionEnded),
                                                name: AVCaptureSession.interruptionEndedNotification, object: session)
+        NotificationCenter.default.addObserver(self, selector: #selector(willEnterForeground),
+                                               name: UIApplication.willEnterForegroundNotification, object: nil)
+    }
+
+    /// Al volver de segundo plano o desbloquear: reabre el servidor y la camara para que el PC se reconecte solo.
+    @objc private func willEnterForeground() {
+        guard isStreaming else { return }
+        server.stop()
+        server.start(serviceName: UIDevice.current.name)
+        UIApplication.shared.isIdleTimerDisabled = true
+        sessionQueue.async {
+            if !self.session.isRunning { self.session.startRunning() }
+            self.videoEncoder.requestKeyFrame()
+        }
+        errorMessage = nil
+        updateStatus()
     }
 
     // MARK: - Control
@@ -115,7 +154,7 @@ final class CameraStreamer: NSObject, ObservableObject,
     }
 
     @objc private func interrupted() {
-        DispatchQueue.main.async { self.status = "Pausado: vuelve a abrir Podcam (iOS detiene la camara en segundo plano)" }
+        DispatchQueue.main.async { self.status = "Pausado: iOS apaga la camara al bloquear o salir de la app. Vuelve a Podcam y sigue sola." }
     }
 
     @objc private func interruptionEnded() { DispatchQueue.main.async { self.updateStatus() } }
@@ -138,9 +177,12 @@ final class CameraStreamer: NSObject, ObservableObject,
            session.canAddInput(micInput) {
             session.addInput(micInput)
         }
-        var preset = resolution.preset
-        if !session.canSetSessionPreset(preset) { preset = .hd1280x720 }
-        session.sessionPreset = preset
+        var res = resolution
+        if !session.canSetSessionPreset(res.preset) {
+            // Esta camara (p. ej. la frontal) no llega a esa resolucion: usa la mayor disponible.
+            res = StreamResolution.allCases.first { $0.rawValue < resolution.rawValue && session.canSetSessionPreset($0.preset) } ?? .p720
+        }
+        session.sessionPreset = res.preset
 
         if !outputsAdded {
             videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
@@ -170,9 +212,10 @@ final class CameraStreamer: NSObject, ObservableObject,
             if camera.isFocusModeSupported(.continuousAutoFocus) { camera.focusMode = .continuousAutoFocus }
             camera.unlockForConfiguration()
         }
-        let dims = CMVideoFormatDescriptionGetDimensions(camera.activeFormat.formatDescription)
-        let (w, h) = preset == .hd1920x1080 ? (1920, 1080) : preset == .hd1280x720 ? (1280, 720)
-            : preset == .iFrame960x540 ? (960, 540) : (Int(max(dims.width, dims.height)), Int(min(dims.width, dims.height)))
+        let (w, h) = res.size
+        if res != resolution {
+            DispatchQueue.main.async { self.errorMessage = "Esta camara llega hasta \(res.label): se usa \(res.label)." }
+        }
         videoEncoder.configure(width: Int32(w), height: Int32(h), fps: fps, bitrate: bitrateMbps * 1_000_000)
         videoEncoder.requestKeyFrame()
     }

@@ -19,7 +19,9 @@ public partial class MainWindow : Window
     readonly DispatcherTimer _statsTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly WriteableBitmap _bitmap = new(960, 540, 96, 96, PixelFormats.Bgra32, null);
 
+    readonly TsRelay _relay = new();
     Session? _session;
+    PhoneSource? _wanted;   // si la conexion se corta sola, se reintenta
     bool _scanning, _vcamActive;
     int _previewPending;
 
@@ -27,6 +29,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Native.pc_init();
+        _relay.Start();
+        ObsUrl.Text = TsRelay.Url;
         Preview.Source = _bitmap;
         Sources.ItemsSource = _sources;
         ManualHost.Text = Settings.Get("host") ?? "";
@@ -44,6 +48,7 @@ public partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _session?.Dispose();
+            _relay.Dispose();
             if (_vcamActive) Native.pc_vcam_stop();
         };
     }
@@ -79,7 +84,9 @@ public partial class MainWindow : Window
         Connect(PhoneSource.Wifi(host));
     }
 
-    void Disconnect_Click(object sender, RoutedEventArgs e) => Disconnect("Elige un celular para conectar");
+    void Disconnect_Click(object sender, RoutedEventArgs e) { _wanted = null; Disconnect("Elige un celular para conectar"); }
+
+    void CopyObsUrl_Click(object sender, RoutedEventArgs e) => Clipboard.SetText(TsRelay.Url);
 
     // ------------------------------------------------------------- Conexion
 
@@ -87,12 +94,25 @@ public partial class MainWindow : Window
     {
         if (_session?.Source.Id == source.Id && _session.IsAlive) return;
         _session?.Dispose();
+        _wanted = source;
+        _relay.ResetStream();
         Status.Text = $"Conectando a {source.Title}…";
         DisconnectButton.Visibility = Visibility.Visible;
-        var session = new Session(source, MonitorAudio.IsChecked == true, _vcamActive);
+        var session = new Session(source, MonitorAudio.IsChecked == true, _vcamActive, _relay);
         session.FrameReady += OnFrameReady;
         session.Connected += () => Dispatcher.BeginInvoke(() => { if (_session == session) Status.Text = $"Conectado a {source.Title} · esperando video…"; });
-        session.Closed += reason => Dispatcher.BeginInvoke(() => { if (_session == session) Disconnect(reason); });
+        session.Closed += reason => Dispatcher.BeginInvoke(() =>
+        {
+            if (_session != session) return;
+            Disconnect(reason);
+            if (_wanted?.Id != source.Id) return;
+            // Se corto sola (celular bloqueado, app cerrada, cable...): reintenta cada 2 s.
+            Status.Text = $"{reason} · reintentando… (abre Podcam en el celular)";
+            DisconnectButton.Visibility = Visibility.Visible;
+            var retry = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            retry.Tick += (_, _) => { retry.Stop(); if (_session == null && _wanted?.Id == source.Id) Connect(source); };
+            retry.Start();
+        });
         _session = session;
         session.Start();
     }
@@ -136,6 +156,7 @@ public partial class MainWindow : Window
     void UpdateStats()
     {
         if (_vcamActive) UpdateVcamStatus();
+        ObsStatus.Text = _relay.Error ?? (_relay.ClientCount > 0 ? "OBS conectado" : "OBS sin conectar");
         if (_session is not { } s) return;
         var (frames, bytes) = s.TakeCounters();
         if (frames == 0) { Stats.Text = "sin video"; return; }
@@ -208,6 +229,7 @@ sealed class Session : IDisposable
 
     readonly CancellationTokenSource _cts = new();
     readonly TsDemuxer _demux = new();
+    readonly TsRelay _relay;
     Socket? _socket;
     AudioDecoder? _audio;
     WasapiOut? _player;
@@ -217,9 +239,10 @@ sealed class Session : IDisposable
     int _frames;
     long _bytes;
 
-    public Session(PhoneSource source, bool monitorAudio, bool virtualCamera)
+    public Session(PhoneSource source, bool monitorAudio, bool virtualCamera, TsRelay relay)
     {
         Source = source;
+        _relay = relay;
         _monitor = monitorAudio;
         _vcam = virtualCamera;
     }
@@ -259,6 +282,7 @@ sealed class Session : IDisposable
                 int n = _socket.Receive(buf);
                 if (n <= 0) { reason = "El celular cerro la conexion"; break; }
                 Interlocked.Add(ref _bytes, n);
+                _relay.Feed(buf.AsSpan(0, n));
                 _demux.Feed(buf.AsSpan(0, n));
             }
         }

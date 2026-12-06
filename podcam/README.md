@@ -45,9 +45,23 @@ App SwiftUI + extension de camara CoreMediaIO ("Podcam" aparece como camara en F
   `/Applications` y la primera vez hay que aprobar la extension en *Ajustes del Sistema › General › Elementos de inicio y extensiones*.
 - Sin cuenta, para pruebas: `systemextensionsctl developer on` con SIP desactivado.
 
+### OBS (Mac y Windows)
+
+Con la app Podcam del PC abierta y conectada al celular (por USB o WiFi), el video se reenvia sin
+recomprimir, en su resolucion original (hasta 4K), a `tcp://127.0.0.1:4748`:
+
+1. OBS › **Fuentes › + › Fuente multimedia** (Media Source).
+2. Desmarca **Archivo local**. En **Entrada** pon `tcp://127.0.0.1:4748` y en **Formato de entrada** `mpegts`.
+3. Marca **Reiniciar la reproduccion cuando la fuente se active** y deja **Retraso de reconexion** en 1-2 s,
+   para que vuelva sola si el celular se desconecta.
+
+Si el celular se desconecta (por ejemplo al bloquear el iPhone), la app del PC reintenta cada 2 s y vuelve sola.
+
 ## App iPhone (`apple/iOS`)
 
-Camara → H.264 (VideoToolbox), microfono → AAC, servidor en el puerto 4747 con Bonjour. Funciona por WiFi
+Camara → H.264 (VideoToolbox) hasta 4K, microfono → AAC, servidor en el puerto 4747 con Bonjour.
+iOS no permite usar la camara con el iPhone bloqueado ni en segundo plano: la app tiene un modo
+"Pantalla negra" para dejarlo transmitiendo sin gastar pantalla, y al volver a la app todo se reconecta solo. Funciona por WiFi
 y por cable con el cliente de Mac o Windows. Para la App Store: pon tu Team ID en `apple/project.yml`,
 `xcodegen`, abre `Podcam.xcodeproj`, *Product › Archive* y sube con Xcode Organizer.
 

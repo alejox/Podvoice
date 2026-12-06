@@ -16,7 +16,7 @@ final class StreamServer {
         init(_ c: NWConnection) { conn = c }
     }
 
-    private static let maxPending = 4 * 1024 * 1024
+    private static let maxPending = 16 * 1024 * 1024  // 4K a 50 Mbps
     private let queue = DispatchQueue(label: "podcam.server")
     private var listener: NWListener?
     private var clients = [ObjectIdentifier: Client]()
@@ -33,7 +33,11 @@ final class StreamServer {
                 l.service = NWListener.Service(name: serviceName, type: PodcamProtocol.bonjourType)
                 l.newConnectionHandler = { [weak self] c in self?.accept(c) }
                 l.stateUpdateHandler = { [weak self] state in
-                    if case .failed(let e) = state { self?.onError?("Servidor: \(e.localizedDescription)") }
+                    if case .failed(let e) = state {
+                        // Suele pasar al volver de segundo plano: se reabre en restart().
+                        self?.listener?.cancel(); self?.listener = nil
+                        self?.onError?("Servidor: \(e.localizedDescription)")
+                    }
                 }
                 l.start(queue: queue)
                 listener = l

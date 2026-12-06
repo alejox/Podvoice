@@ -12,7 +12,7 @@ copy /y "%~dp0podcam_vcam.dll" "%DEST%\podcam_vcam.dll" >nul || goto fallo
 regsvr32 /s "%DEST%\podcam_vcam.dll" || goto fallo
 echo.
 echo Listo: la camara virtual Podcam quedo registrada.
-echo Abre Podcam.exe y marca "Camara virtual Podcam".
+echo Abre Podcam.exe y activa la camara virtual en la pestana Salida.
 echo.
 if /i "%~1"=="/q" exit /b 0
 pause

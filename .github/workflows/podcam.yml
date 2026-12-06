@@ -213,6 +213,9 @@ jobs:
           gh release upload "$TAG" out/* --clobber
           gh release upload "$TAG" latest.json --clobber
           gh release edit "$TAG" --title "Podcam $VERSION" --notes-file notes.md
+          # Quita archivos que ya no se publican (nombres viejos).
+          gh release view "$TAG" --json assets -q '.assets[].name' | grep -vxF -f <(ls out; echo latest.json) \
+            | while read -r a; do gh release delete-asset "$TAG" "$a" -y; done || true
 
   play-store:
     # Sube la app Android a Google Play (pista interna por defecto). Se activa al crear los secretos

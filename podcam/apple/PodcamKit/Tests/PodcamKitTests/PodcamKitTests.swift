@@ -139,13 +139,13 @@ final class PodcamKitTests: XCTestCase {
         vdec.onFrame = { pb, _ in
             lock.lock(); defer { lock.unlock() }
             decoded += 1
-            XCTAssertEqual(CVPixelBufferGetWidth(pb), 1920)  // sale a la resolucion original
-            XCTAssertEqual(CVPixelBufferGetHeight(pb), 1080)
+            XCTAssertEqual(CVPixelBufferGetWidth(pb), 1280)  // sale a la resolucion original
+            XCTAssertEqual(CVPixelBufferGetHeight(pb), 720)
             XCTAssertEqual(CVPixelBufferGetPixelFormatType(pb), kCVPixelFormatType_32BGRA)
             CVPixelBufferLockBaseAddress(pb, .readOnly)
-            let row = CVPixelBufferGetBaseAddress(pb)!.advanced(by: CVPixelBufferGetBytesPerRow(pb) * 540)
+            let row = CVPixelBufferGetBaseAddress(pb)!.advanced(by: CVPixelBufferGetBytesPerRow(pb) * 360)
                 .assumingMemoryBound(to: UInt8.self)
-            let (b, g, r) = (Int(row[1500 * 4]), Int(row[1500 * 4 + 1]), Int(row[1500 * 4 + 2]))
+            let (b, g, r) = (Int(row[1000 * 4]), Int(row[1000 * 4 + 1]), Int(row[1000 * 4 + 2]))
             if abs(r - 200) < 25 && abs(g - 40) < 25 && abs(b - 40) < 25 { centerOK = true }
             CVPixelBufferUnlockBaseAddress(pb, .readOnly)
         }

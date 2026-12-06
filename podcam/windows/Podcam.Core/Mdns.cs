@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 
@@ -21,8 +22,20 @@ public static class Mdns
         var sockets = new List<UdpClient>();
         try
         {
-            // 1) socket efimero: los responders contestan por unicast a consultas "legacy"
-            sockets.Add(new UdpClient(new IPEndPoint(IPAddress.Any, 0)));
+            // 1) un socket efimero por red (WiFi, Ethernet, anclaje USB del celular...): los responders
+            //    contestan por unicast a consultas "legacy" desde un puerto que no es 5353.
+            foreach (var addr in LocalIPv4())
+            {
+                try
+                {
+                    var u = new UdpClient(new IPEndPoint(addr, 0));
+                    u.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, addr.GetAddressBytes());
+                    sockets.Add(u);
+                }
+                catch (SocketException) { }
+            }
+            if (sockets.Count == 0) sockets.Add(new UdpClient(new IPEndPoint(IPAddress.Any, 0)));
+            int senders = sockets.Count;
             // 2) puerto 5353 compartido para oir respuestas multicast (si el sistema lo permite)
             try
             {
@@ -35,17 +48,31 @@ public static class Mdns
             catch (SocketException) { }
 
             var query = BuildQuery(ServiceName);
-            foreach (var s in sockets.Take(1)) await s.SendAsync(query, query.Length, Group);
+            foreach (var s in sockets.Take(senders)) await Send(s, query);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(timeout);
             var tasks = sockets.Select(s => ReceiveLoop(s, records, cts.Token)).ToList();
             await Task.Delay(timeout / 3, ct).ContinueWith(_ => { });
-            if (!ct.IsCancellationRequested) await sockets[0].SendAsync(query, query.Length, Group);  // reintento
+            if (!ct.IsCancellationRequested) foreach (var s in sockets.Take(senders)) await Send(s, query);  // reintento
             await Task.WhenAll(tasks);
         }
         finally { foreach (var s in sockets) s.Dispose(); }
         return records.Resolve();
     }
+
+    static async Task Send(UdpClient s, byte[] query)
+    {
+        try { await s.SendAsync(query, query.Length, Group); } catch (SocketException) { }
+    }
+
+    /// <summary>IPv4 de las redes activas (sin loopback).</summary>
+    static IEnumerable<IPAddress> LocalIPv4() =>
+        NetworkInterface.GetAllNetworkInterfaces()
+            .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+            .SelectMany(n => n.GetIPProperties().UnicastAddresses)
+            .Select(a => a.Address)
+            .Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a))
+            .Distinct();
 
     static async Task ReceiveLoop(UdpClient s, Records records, CancellationToken ct)
     {

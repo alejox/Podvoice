@@ -15,7 +15,9 @@ y se anuncian en la red como `_podcam._tcp` (Bonjour/mDNS). Los clientes de PC e
 celulares de la red y los conectados por cable:
 
 - **Android por USB:** `adb forward tcp:4747 tcp:4747` (el cliente lo hace solo si encuentra `adb`;
-  necesita *Depuracion USB*).
+  necesita *Depuracion USB*). **Sin depuracion:** activa el *Anclaje USB* del celular (la app lo sugiere al
+  detectar el cable); crea una red por el cable y el PC encuentra el celular como si fuera WiFi. Funciona
+  en Windows; en Mac depende del modelo (los que usan NCM). El PC podria usar los datos moviles para internet.
 - **iPhone por USB:** a traves de usbmuxd (en Mac viene con el sistema; en Windows lo instala la app
   *Dispositivos Apple* o iTunes). No hace falta WiFi.
 

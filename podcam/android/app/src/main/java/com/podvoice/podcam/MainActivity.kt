@@ -12,7 +12,9 @@ import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -36,6 +38,12 @@ class MainActivity : Activity(), StreamService.Listener {
     private lateinit var camSpin: Spinner
     private lateinit var resSpin: Spinner
     private lateinit var bitSpin: Spinner
+    private lateinit var usbHint: TextView
+    private lateinit var tetherBtn: Button
+    private val handler = Handler(Looper.getMainLooper())
+    private val usbPoll = object : Runnable {
+        override fun run() { refreshInfo(); handler.postDelayed(this, 2000) }
+    }
     private var service: StreamService? = null
     private var previewSurface: Surface? = null
     private val prefs by lazy { getSharedPreferences("podcam", Context.MODE_PRIVATE) }
@@ -63,6 +71,16 @@ class MainActivity : Activity(), StreamService.Listener {
     override fun onStart() {
         super.onStart()
         bindService(Intent(this, StreamService::class.java), conn, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(usbPoll)  // el estado del cable/anclaje cambia sin avisar: se revisa cada 2 s
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(usbPoll)
+        super.onPause()
     }
 
     override fun onStop() {
@@ -107,12 +125,33 @@ class MainActivity : Activity(), StreamService.Listener {
     }
 
     private fun refreshInfo() {
-        val ips = StreamService.localIps().filter { !it.startsWith("10.0.2.") }
+        val usb = UsbState.read(this)
+        val ips = StreamService.localIps().filter { !it.startsWith("10.0.2.") && it !in usb.tetherIps }
         val port = StreamService.PORT
+        when {
+            usb.tethering -> {
+                usbHint.text = "Anclaje USB activo: Podcam del PC te encuentra por el cable. " +
+                    "Si no aparece, escribe esta IP: ${usb.tetherIps.first()}"
+                usbHint.setTextColor(Color.rgb(80, 210, 140))
+            }
+            usb.cable && usb.adb -> {
+                usbHint.text = "Cable USB con depuracion activada: Podcam del PC conecta solo por el cable."
+                usbHint.setTextColor(Color.rgb(80, 210, 140))
+            }
+            usb.needsTetherHint -> {
+                usbHint.text = "Cable USB conectado. Para transmitir por el cable sin activar la depuracion USB, " +
+                    "activa el Anclaje USB (crea una red por el cable). Ojo: el PC podria usar tus datos moviles para internet."
+                usbHint.setTextColor(Color.rgb(255, 200, 90))
+            }
+            else -> usbHint.text = ""
+        }
+        usbHint.visibility = if (usbHint.text.isEmpty()) View.GONE else View.VISIBLE
+        tetherBtn.visibility = if (usb.needsTetherHint) View.VISIBLE else View.GONE
         info.text = buildString {
             append("WiFi:  tcp://${ips.firstOrNull() ?: "(sin red)"}:$port\n")
             ips.drop(1).forEach { append("           tcp://$it:$port\n") }
-            append("USB:   adb forward tcp:$port tcp:$port\n")
+            usb.tetherIps.forEach { append("Anclaje USB: tcp://$it:$port\n") }
+            append("USB (depuracion): adb forward tcp:$port tcp:$port\n")
             append("           tcp://127.0.0.1:$port\n")
             append("\nOBS: Fuente multimedia, desmarca \"Archivo local\",\nentrada = la URL tcp://, formato = mpegts")
         }
@@ -180,8 +219,13 @@ class MainActivity : Activity(), StreamService.Listener {
                 prefs.edit().putBoolean("mic", on).apply(); label(); service?.setMic(on)
             }
         }
+        usbHint = TextView(this).apply { textSize = 13f; setPadding(0, dp(10), 0, 0) }
+        tetherBtn = Button(this).apply {
+            text = "Activar anclaje USB"
+            setOnClickListener { UsbState.openTetherSettings(this@MainActivity) }
+        }
         info = TextView(this).apply { textSize = 13f; setTextColor(Color.GRAY); typeface = Typeface.MONOSPACE; setPadding(0, dp(12), 0, 0) }
-        listOf(title, status, camSpin, resSpin, bitSpin, startBtn, micBtn, info).forEach {
+        listOf(title, status, camSpin, resSpin, bitSpin, startBtn, micBtn, usbHint, tetherBtn, info).forEach {
             panel.addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(4) })
         }
         root.addView(ScrollView(this).apply { addView(panel) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))

@@ -139,7 +139,8 @@ final class PodcamKitTests: XCTestCase {
         vdec.onFrame = { pb, _ in
             lock.lock(); defer { lock.unlock() }
             decoded += 1
-            XCTAssertEqual(CVPixelBufferGetWidth(pb), VideoDecoder.outputWidth)
+            XCTAssertEqual(CVPixelBufferGetWidth(pb), 1920)  // sale a la resolucion original
+            XCTAssertEqual(CVPixelBufferGetHeight(pb), 1080)
             XCTAssertEqual(CVPixelBufferGetPixelFormatType(pb), kCVPixelFormatType_32BGRA)
             CVPixelBufferLockBaseAddress(pb, .readOnly)
             let row = CVPixelBufferGetBaseAddress(pb)!.advanced(by: CVPixelBufferGetBytesPerRow(pb) * 540)

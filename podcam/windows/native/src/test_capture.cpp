@@ -50,6 +50,11 @@ PC_API int32_t pc_test_list_cameras(wchar_t* buffer, int32_t chars) {
 // Abre la camara `name`, lee frames durante `timeoutMs` y devuelve cuantos leyo (o HRESULT negativo).
 // `centerY` = luma del pixel central del ultimo frame (NV12).
 PC_API int32_t pc_test_capture(const wchar_t* name, int32_t timeoutMs, int32_t* width, int32_t* height, int32_t* centerY) {
+    return pc_test_capture_size(name, timeoutMs, 0, 0, width, height, centerY);
+}
+
+PC_API int32_t pc_test_capture_size(const wchar_t* name, int32_t timeoutMs, int32_t requestWidth, int32_t requestHeight,
+                                    int32_t* width, int32_t* height, int32_t* centerY) {
     Devices d;
     HRESULT hr = d.Enumerate();
     if (FAILED(hr)) return hr;
@@ -65,7 +70,20 @@ PC_API int32_t pc_test_capture(const wchar_t* name, int32_t timeoutMs, int32_t* 
         MFCreateMediaType(&type);
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);
         type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_NV12);
-        reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, type.Get());
+        if (requestWidth > 0 && requestHeight > 0) {
+            // Elige el formato nativo de la camara con ese tamano.
+            for (DWORD t = 0;; t++) {
+                ComPtr<IMFMediaType> native;
+                if (FAILED(reader->GetNativeMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, t, &native))) break;
+                GUID sub{};
+                UINT32 nw = 0, nh = 0;
+                native->GetGUID(MF_MT_SUBTYPE, &sub);
+                MFGetAttributeSize(native.Get(), MF_MT_FRAME_SIZE, &nw, &nh);
+                if (sub == MFVideoFormat_NV12 && nw == (UINT32)requestWidth && nh == (UINT32)requestHeight) { type = native; break; }
+            }
+        }
+        hr = reader->SetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, nullptr, type.Get());
+        if (FAILED(hr)) return hr;
         ComPtr<IMFMediaType> current;
         reader->GetCurrentMediaType((DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM, &current);
         UINT32 w = 0, h = 0;

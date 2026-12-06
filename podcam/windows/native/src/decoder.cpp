@@ -19,7 +19,7 @@
 using Microsoft::WRL::ComPtr;
 using namespace podcam;
 
-int32_t VcamWriteNv12(const uint8_t* y, uint32_t yPitch, const uint8_t* uv, uint32_t uvPitch);  // vcam_client.cpp
+int32_t VcamWriteNv12(const uint8_t* y, uint32_t yPitch, const uint8_t* uv, uint32_t uvPitch, uint32_t w, uint32_t h);  // vcam_client.cpp
 
 namespace {
 
@@ -177,7 +177,9 @@ struct VideoDecoder {
             hasFrame = true;
             newPreview = true;
         }
-        if (vcam) VcamWriteNv12(nv12.data(), kFrameWidth, nv12.data() + kFrameWidth * kFrameHeight, kFrameWidth);
+        // A la camara virtual va el frame a la resolucion original (hasta 4K); si es mayor, el de 1080p.
+        if (vcam && !VcamWriteNv12(y, (uint32_t)pitch, uv, (uint32_t)pitch, width, height))
+            VcamWriteNv12(nv12.data(), kFrameWidth, nv12.data() + kFrameWidth * kFrameHeight, kFrameWidth, kFrameWidth, kFrameHeight);
         if (locked2d) b2d->Unlock2D(); else buf->Unlock();
         return S_OK;
     }

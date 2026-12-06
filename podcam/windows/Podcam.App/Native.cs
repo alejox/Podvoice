@@ -28,10 +28,14 @@ public static partial class Native
     [LibraryImport(Dll)] public static partial int pc_vcam_supported();
     [LibraryImport(Dll)] public static partial int pc_vcam_in_use();
     [LibraryImport(Dll)] public static unsafe partial int pc_vcam_push_nv12(byte* nv12);
+    [LibraryImport(Dll)] public static unsafe partial int pc_vcam_push_frame(byte* nv12, int width, int height);
 
     [LibraryImport(Dll)] public static unsafe partial int pc_test_list_cameras(char* buffer, int chars);
     [LibraryImport(Dll, StringMarshalling = StringMarshalling.Utf16)]
     public static partial int pc_test_capture(string name, int timeoutMs, out int width, out int height, out int centerY);
+
+    [LibraryImport(Dll, StringMarshalling = StringMarshalling.Utf16)]
+    public static partial int pc_test_capture_size(string name, int timeoutMs, int requestWidth, int requestHeight, out int width, out int height, out int centerY);
 
     public static string Hr(int hr) => $"0x{hr:X8}";
 }

@@ -3,11 +3,14 @@ import CoreMedia
 import Foundation
 import VideoToolbox
 
-/// H.264 -> CVPixelBuffer BGRA 1920x1080 (formato que espera la camara virtual) con VideoToolbox.
+/// H.264 -> CVPixelBuffer BGRA a la resolucion original del celular (hasta 4K) con VideoToolbox.
+/// La camara virtual escala despues a lo que pida cada programa.
 public final class VideoDecoder {
     public init() {}
-    public static let outputWidth = 1920
-    public static let outputHeight = 1080
+    public static let maxWidth = 3840
+    public static let maxHeight = 2160
+    /// Tamano de los frames que entrega `onFrame`.
+    public private(set) var outputSize = CGSize.zero
 
     public var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
     private var session: VTDecompressionSession?
@@ -70,10 +73,14 @@ public final class VideoDecoder {
         guard status == noErr, let fmt else { return }
         let dims = CMVideoFormatDescriptionGetDimensions(fmt)
         sourceSize = CGSize(width: Int(dims.width), height: Int(dims.height))
+        // Original, o reducido proporcionalmente si pasa de 4K; dimensiones pares.
+        let scale = min(1.0, Double(Self.maxWidth) / Double(dims.width), Double(Self.maxHeight) / Double(dims.height))
+        let outW = max(16, Int(Double(dims.width) * scale) & ~1), outH = max(16, Int(Double(dims.height) * scale) & ~1)
+        outputSize = CGSize(width: outW, height: outH)
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey: Self.outputWidth,
-            kCVPixelBufferHeightKey: Self.outputHeight,
+            kCVPixelBufferWidthKey: outW,
+            kCVPixelBufferHeightKey: outH,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
             kCVPixelBufferMetalCompatibilityKey: true,
         ]

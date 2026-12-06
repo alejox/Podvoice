@@ -62,7 +62,7 @@ final class VirtualCamera: NSObject, ObservableObject, OSSystemExtensionRequestD
 
     // MARK: - Envio de frames
 
-    /// `pixelBuffer` debe ser BGRA 1920x1080 (lo garantiza VideoDecoder).
+    /// `pixelBuffer` debe ser BGRA de hasta 3840x2160 (lo garantiza VideoDecoder); la extension lo escala.
     func send(_ pixelBuffer: CVPixelBuffer) {
         guard connectIfNeeded(), let queue else { return }
         var fmt: CMFormatDescription?

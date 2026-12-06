@@ -55,18 +55,23 @@ void CloseSharedLocked() {
 
 }  // namespace
 
-int32_t VcamWriteNv12(const uint8_t* y, uint32_t yPitch, const uint8_t* uv, uint32_t uvPitch) {
+// Escribe un frame NV12 de w x h (pares, hasta 4K). Devuelve 1 si se escribio.
+int32_t VcamWriteNv12(const uint8_t* y, uint32_t yPitch, const uint8_t* uv, uint32_t uvPitch, uint32_t w, uint32_t h) {
+    w &= ~1u; h &= ~1u;
+    if (w < 16 || h < 16 || w > kMaxFrameWidth || h > kMaxFrameHeight) return 0;
     std::lock_guard<std::mutex> g(g_lock);
     if (!OpenSharedLocked()) return 0;
-    auto* h = reinterpret_cast<SharedFrameHeader*>(g_view);
-    if (h->magic != kFrameMagic) return 0;
+    auto* hd = reinterpret_cast<SharedFrameHeader*>(g_view);
+    if (hd->magic != kFrameMagic) return 0;
     uint8_t* dy = g_view + sizeof(SharedFrameHeader);
-    uint8_t* duv = dy + kFrameWidth * kFrameHeight;
-    InterlockedIncrement(&h->sequence);  // impar: escribiendo
-    for (uint32_t r = 0; r < kFrameHeight; r++) memcpy(dy + r * kFrameWidth, y + (size_t)r * yPitch, kFrameWidth);
-    for (uint32_t r = 0; r < kFrameHeight / 2; r++) memcpy(duv + r * kFrameWidth, uv + (size_t)r * uvPitch, kFrameWidth);
-    h->writtenTick = (int64_t)GetTickCount64();
-    InterlockedIncrement(&h->sequence);  // par: listo
+    uint8_t* duv = dy + (size_t)w * h;
+    InterlockedIncrement(&hd->sequence);  // impar: escribiendo
+    hd->width = w;
+    hd->height = h;
+    for (uint32_t r = 0; r < h; r++) memcpy(dy + (size_t)r * w, y + (size_t)r * yPitch, w);
+    for (uint32_t r = 0; r < h / 2; r++) memcpy(duv + (size_t)r * w, uv + (size_t)r * uvPitch, w);
+    hd->writtenTick = (int64_t)GetTickCount64();
+    InterlockedIncrement(&hd->sequence);  // par: listo
     return 1;
 }
 
@@ -103,7 +108,12 @@ PC_API int32_t pc_vcam_in_use() {
 }
 
 PC_API int32_t pc_vcam_push_nv12(const uint8_t* nv12) {
-    return VcamWriteNv12(nv12, kFrameWidth, nv12 + kFrameWidth * kFrameHeight, kFrameWidth);
+    return VcamWriteNv12(nv12, kFrameWidth, nv12 + kFrameWidth * kFrameHeight, kFrameWidth, kFrameWidth, kFrameHeight);
+}
+
+PC_API int32_t pc_vcam_push_frame(const uint8_t* nv12, int32_t width, int32_t height) {
+    if (width <= 0 || height <= 0) return 0;
+    return VcamWriteNv12(nv12, (uint32_t)width, nv12 + (size_t)width * height, (uint32_t)width, (uint32_t)width, (uint32_t)height);
 }
 
 PC_API int32_t pc_init() {

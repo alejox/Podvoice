@@ -35,18 +35,21 @@ class FrameReader {
 public:
     ~FrameReader();
     void Open();
-    // Copia el frame actual (o la imagen de "sin senal") en un buffer NV12 de destino.
-    void CopyNv12(BYTE* y, LONG yPitch, BYTE* uv, LONG uvPitch);
+    // Copia el frame actual (o la imagen de "sin senal") en un buffer NV12 de w x h, escalando si hace falta.
+    void CopyNv12(BYTE* y, LONG yPitch, BYTE* uv, LONG uvPitch, UINT32 w, UINT32 h);
     // Igual, pero convertido a BGRA (formato RGB32 de Media Foundation).
-    void CopyBgra(BYTE* dst, LONG pitch);
+    void CopyBgra(BYTE* dst, LONG pitch, UINT32 w, UINT32 h);
 
 private:
     void EnsurePlaceholder();
     bool Snapshot();
     HANDLE _mapping = nullptr;
     BYTE* _view = nullptr;
-    std::vector<BYTE> _frame;        // NV12 1920x1080 actual
-    std::vector<BYTE> _placeholder;  // NV12 de "sin senal"
+    void UsePlaceholder();
+    std::vector<BYTE> _frame;        // NV12 actual, compacto, de _fw x _fh
+    std::vector<BYTE> _placeholder;  // NV12 1920x1080 de "sin senal"
+    std::vector<UINT32> _xs;         // tabla de columnas para escalar
+    UINT32 _fw = 0, _fh = 0;
 };
 
 class MediaStream : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
@@ -87,6 +90,7 @@ private:
     ComPtr<IMFVideoSampleAllocatorEx> _allocator;
     MF_STREAM_STATE _state = MF_STREAM_STATE_STOPPED;
     GUID _subtype = MFVideoFormat_NV12;
+    UINT32 _width = podcam::kFrameWidth, _height = podcam::kFrameHeight;  // formato elegido por el programa
     FrameReader _reader;
     std::atomic<LONGLONG> _nextDue{0};
     bool _shutdown = false;

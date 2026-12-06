@@ -3,6 +3,7 @@ import CoreMediaIO
 import CoreVideo
 import Foundation
 import IOKit.audio
+import VideoToolbox
 
 // Extension de camara (CoreMediaIO). Expone el dispositivo "Podcam" con dos streams:
 //  - source: lo que ven Zoom/Meet/FaceTime/OBS
@@ -12,6 +13,42 @@ import IOKit.audio
 let kWidth: Int32 = 1920
 let kHeight: Int32 = 1080
 let kFPS: Int32 = 30
+/// Formatos que ofrece la camara. El primero es el preferido; un programa puede elegir otro (hasta 4K).
+/// La app envia el video a la resolucion del celular y aqui se escala al formato elegido.
+let kSizes: [(w: Int32, h: Int32)] = [(1920, 1080), (3840, 2160), (2560, 1440), (1280, 720)]
+
+/// Un formato de salida con su reserva de buffers.
+final class OutputFormat {
+    let width: Int32, height: Int32
+    let description: CMFormatDescription
+    let stream: CMIOExtensionStreamFormat
+    private(set) var pool: CVPixelBufferPool?
+
+    init(width: Int32, height: Int32) {
+        self.width = width; self.height = height
+        var fmt: CMFormatDescription?
+        CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_32BGRA,
+                                       width: width, height: height, extensions: nil, formatDescriptionOut: &fmt)
+        description = fmt!
+        let duration = CMTime(value: 1, timescale: kFPS)
+        stream = CMIOExtensionStreamFormat(formatDescription: description, maxFrameDuration: duration,
+                                           minFrameDuration: duration, validFrameDurations: nil)
+    }
+
+    func makeBuffer() -> CVPixelBuffer? {
+        if pool == nil {
+            let attrs: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            ]
+            CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
+        }
+        var pb: CVPixelBuffer?
+        guard let pool, CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess else { return nil }
+        return pb
+    }
+}
 
 final class ProviderSource: NSObject, CMIOExtensionProviderSource {
     private(set) var provider: CMIOExtensionProvider!
@@ -42,9 +79,11 @@ final class DeviceSource: NSObject, CMIOExtensionDeviceSource {
     private(set) var device: CMIOExtensionDevice!
     private var source: StreamSource!
     private var sink: SinkSource!
-    private var format: CMFormatDescription!
-    private var pool: CVPixelBufferPool!
+    let formats = kSizes.map { OutputFormat(width: $0.w, height: $0.h) }
+    private var activeIndex = 0
+    private var transfer: VTPixelTransferSession?
     private var placeholder: CVPixelBuffer?
+    private var scaledPlaceholder: (index: Int, buffer: CVPixelBuffer)?
 
     private let queue = DispatchQueue(label: "podcam.camera", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
@@ -58,23 +97,12 @@ final class DeviceSource: NSObject, CMIOExtensionDeviceSource {
         device = CMIOExtensionDevice(localizedName: localizedName,
                                      deviceID: UUID(uuidString: "6E0F1C5A-6B2D-4C0B-9C1E-50D0CA4D0001")!,
                                      legacyDeviceID: nil, source: self)
-        var fmt: CMFormatDescription?
-        CMVideoFormatDescriptionCreate(allocator: kCFAllocatorDefault, codecType: kCVPixelFormatType_32BGRA,
-                                       width: kWidth, height: kHeight, extensions: nil, formatDescriptionOut: &fmt)
-        format = fmt
-        let attrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey: kWidth, kCVPixelBufferHeightKey: kHeight,
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
-        ]
-        CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool)
-        let duration = CMTime(value: 1, timescale: kFPS)
-        let streamFormat = CMIOExtensionStreamFormat(formatDescription: format, maxFrameDuration: duration,
-                                                     minFrameDuration: duration, validFrameDurations: nil)
+        VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &transfer)
+        let streamFormats = formats.map(\.stream)
         source = StreamSource(localizedName: "Podcam Video", streamID: UUID(uuidString: "6E0F1C5A-6B2D-4C0B-9C1E-50D0CA4D0002")!,
-                              format: streamFormat, device: self)
+                              formats: streamFormats, device: self)
         sink = SinkSource(localizedName: "Podcam Sink", streamID: UUID(uuidString: "6E0F1C5A-6B2D-4C0B-9C1E-50D0CA4D0003")!,
-                          format: streamFormat, device: self)
+                          formats: streamFormats, device: self)
         do {
             try device.addStream(source.stream)
             try device.addStream(sink.stream)
@@ -94,6 +122,13 @@ final class DeviceSource: NSObject, CMIOExtensionDeviceSource {
     func setDeviceProperties(_ deviceProperties: CMIOExtensionDeviceProperties) throws {}
 
     // MARK: - Estado
+
+    /// Formato que eligio el programa que usa la camara.
+    var activeFormatIndex: Int { queue.sync { activeIndex } }
+    func setActiveFormat(_ index: Int) {
+        guard formats.indices.contains(index) else { return }
+        queue.async { self.activeIndex = index }
+    }
 
     func startSource() { queue.async { self.sourceActive = true; self.updateTimer() } }
     func stopSource() { queue.async { self.sourceActive = false; self.updateTimer() } }
@@ -118,23 +153,44 @@ final class DeviceSource: NSObject, CMIOExtensionDeviceSource {
         if let client = sinkClient { consume(from: client) }
         guard sourceActive else { return }
         let fresh = Date().timeIntervalSince(latestTime) < 1.0
-        guard let pb = (fresh ? latest : nil) ?? placeholder else { return }
+        let out = formats[activeIndex]
+        let pb: CVPixelBuffer
+        if fresh, let latest {
+            guard let fitted = fit(latest, to: out) else { return }
+            pb = fitted
+        } else {
+            // Imagen de "sin senal", escalada una sola vez por formato.
+            if scaledPlaceholder?.index != activeIndex, let placeholder, let fitted = fit(placeholder, to: out) {
+                scaledPlaceholder = (activeIndex, fitted)
+            }
+            guard let fitted = scaledPlaceholder?.buffer else { return }
+            pb = fitted
+        }
         let now = CMClockGetTime(CMClockGetHostTimeClock())
         var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: kFPS), presentationTimeStamp: now,
                                         decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
         guard CMSampleBufferCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pb, dataReady: true,
-                                                 makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+                                                 makeDataReadyCallback: nil, refcon: nil, formatDescription: out.description,
                                                  sampleTiming: &timing, sampleBufferOut: &sample) == noErr,
               let sample else { return }
         source.stream.send(sample, discontinuity: [], hostTimeInNanoseconds: UInt64(now.seconds * Double(NSEC_PER_SEC)))
+    }
+
+    /// Devuelve el frame tal cual si ya tiene el tamano del formato; si no, lo escala.
+    private func fit(_ pb: CVPixelBuffer, to out: OutputFormat) -> CVPixelBuffer? {
+        if CVPixelBufferGetWidth(pb) == Int(out.width), CVPixelBufferGetHeight(pb) == Int(out.height) { return pb }
+        guard let transfer, let dst = out.makeBuffer(),
+              VTPixelTransferSessionTransferImage(transfer, from: pb, to: dst) == noErr else { return nil }
+        return dst
     }
 
     private func consume(from client: CMIOExtensionClient) {
         sink.stream.consumeSampleBuffer(from: client) { [weak self] sample, sequence, _, _, _ in
             guard let self, let sample else { return }
             if let pb = CMSampleBufferGetImageBuffer(sample),
-               CVPixelBufferGetWidth(pb) == Int(kWidth), CVPixelBufferGetHeight(pb) == Int(kHeight),
+               CVPixelBufferGetWidth(pb) >= 16, CVPixelBufferGetWidth(pb) <= 3840,
+               CVPixelBufferGetHeight(pb) >= 16, CVPixelBufferGetHeight(pb) <= 2160,
                CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA {
                 self.queue.async { self.latest = pb; self.latestTime = Date() }
             }
@@ -147,8 +203,7 @@ final class DeviceSource: NSObject, CMIOExtensionDeviceSource {
 
     /// Fondo gris oscuro con una barra roja: indica "Podcam activo, sin video del celular".
     private func makePlaceholder() -> CVPixelBuffer? {
-        var pb: CVPixelBuffer?
-        guard let pool, CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess, let pb else { return nil }
+        guard let pb = formats[0].makeBuffer() else { return nil }
         CVPixelBufferLockBaseAddress(pb, [])
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
         guard let base = CVPixelBufferGetBaseAddress(pb) else { return pb }
@@ -168,28 +223,29 @@ final class DeviceSource: NSObject, CMIOExtensionDeviceSource {
 
 final class StreamSource: NSObject, CMIOExtensionStreamSource {
     private(set) var stream: CMIOExtensionStream!
-    private let format: CMIOExtensionStreamFormat
+    let formats: [CMIOExtensionStreamFormat]
     private unowned let device: DeviceSource
 
-    init(localizedName: String, streamID: UUID, format: CMIOExtensionStreamFormat, device: DeviceSource) {
-        self.format = format
+    init(localizedName: String, streamID: UUID, formats: [CMIOExtensionStreamFormat], device: DeviceSource) {
+        self.formats = formats
         self.device = device
         super.init()
         stream = CMIOExtensionStream(localizedName: localizedName, streamID: streamID, direction: .source,
                                      clockType: .hostTime, source: self)
     }
 
-    var formats: [CMIOExtensionStreamFormat] { [format] }
     var availableProperties: Set<CMIOExtensionProperty> { [.streamActiveFormatIndex, .streamFrameDuration] }
 
     func streamProperties(forProperties properties: Set<CMIOExtensionProperty>) throws -> CMIOExtensionStreamProperties {
         let p = CMIOExtensionStreamProperties(dictionary: [:])
-        if properties.contains(.streamActiveFormatIndex) { p.activeFormatIndex = 0 }
+        if properties.contains(.streamActiveFormatIndex) { p.activeFormatIndex = device.activeFormatIndex }
         if properties.contains(.streamFrameDuration) { p.frameDuration = CMTime(value: 1, timescale: kFPS) }
         return p
     }
 
-    func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {}
+    func setStreamProperties(_ streamProperties: CMIOExtensionStreamProperties) throws {
+        if let index = streamProperties.activeFormatIndex { device.setActiveFormat(index) }
+    }
     func authorizedToStartStream(for client: CMIOExtensionClient) -> Bool { true }
     func startStream() throws { device.startSource() }
     func stopStream() throws { device.stopSource() }
@@ -197,19 +253,18 @@ final class StreamSource: NSObject, CMIOExtensionStreamSource {
 
 final class SinkSource: NSObject, CMIOExtensionStreamSource {
     private(set) var stream: CMIOExtensionStream!
-    private let format: CMIOExtensionStreamFormat
+    let formats: [CMIOExtensionStreamFormat]
     private unowned let device: DeviceSource
     private var client: CMIOExtensionClient?
 
-    init(localizedName: String, streamID: UUID, format: CMIOExtensionStreamFormat, device: DeviceSource) {
-        self.format = format
+    init(localizedName: String, streamID: UUID, formats: [CMIOExtensionStreamFormat], device: DeviceSource) {
+        self.formats = formats
         self.device = device
         super.init()
         stream = CMIOExtensionStream(localizedName: localizedName, streamID: streamID, direction: .sink,
                                      clockType: .hostTime, source: self)
     }
 
-    var formats: [CMIOExtensionStreamFormat] { [format] }
 
     var availableProperties: Set<CMIOExtensionProperty> {
         [.streamActiveFormatIndex, .streamFrameDuration, .streamSinkBufferQueueSize,

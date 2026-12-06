@@ -38,7 +38,12 @@ PC_API int32_t pc_vcam_supported();
 PC_API int32_t pc_vcam_in_use();
 // Envia un frame NV12 1920x1080 directamente (pruebas).
 PC_API int32_t pc_vcam_push_nv12(const uint8_t* nv12);
+// Envia un frame NV12 compacto de width x height (hasta 3840x2160).
+PC_API int32_t pc_vcam_push_frame(const uint8_t* nv12, int32_t width, int32_t height);
 
 // ---- Diagnostico ----
 PC_API int32_t pc_test_list_cameras(wchar_t* buffer, int32_t chars);
 PC_API int32_t pc_test_capture(const wchar_t* name, int32_t timeoutMs, int32_t* width, int32_t* height, int32_t* centerY);
+// Igual, pidiendo a la camara un tamano concreto (0 = el preferido de la camara).
+PC_API int32_t pc_test_capture_size(const wchar_t* name, int32_t timeoutMs, int32_t requestWidth, int32_t requestHeight,
+                                    int32_t* width, int32_t* height, int32_t* centerY);

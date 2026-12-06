@@ -20,6 +20,8 @@ public partial class MainWindow : Window
     readonly WriteableBitmap _bitmap = new(960, 540, 96, 96, PixelFormats.Bgra32, null);
 
     readonly TsRelay _relay = new();
+    readonly Updater _updater = new();
+    readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromMinutes(30) };
     Session? _session;
     PhoneSource? _wanted;   // si la conexion se corta sola, se reintenta
     bool _scanning, _vcamActive;
@@ -31,6 +33,15 @@ public partial class MainWindow : Window
         Native.pc_init();
         _relay.Start();
         ObsUrl.Text = TsRelay.Url;
+        VersionLabel.Text = $"VERSION {_updater.CurrentVersion}";
+        _updater.Changed += () => Dispatcher.BeginInvoke(() =>
+        {
+            UpdateStatus.Text = _updater.Status ?? "";
+            UpdateButton.Visibility = _updater.ReadyVersion != null ? Visibility.Visible : Visibility.Collapsed;
+            InstallUpdateIfIdle();
+        });
+        _updateTimer.Tick += async (_, _) => { await _updater.CheckAsync(); InstallUpdateIfIdle(); };
+        _updateTimer.Start();
         Preview.Source = _bitmap;
         Sources.ItemsSource = _sources;
         ManualHost.Text = Settings.Get("host") ?? "";
@@ -41,6 +52,7 @@ public partial class MainWindow : Window
         _statsTimer.Start();
         Loaded += async (_, _) =>
         {
+            _ = _updater.CheckAsync();
             await ScanAsync();
             if (Settings.Get("vcam") == "1") VirtualCamera.IsChecked = true;
             else UpdateVcamStatus();
@@ -84,7 +96,21 @@ public partial class MainWindow : Window
         Connect(PhoneSource.Wifi(host));
     }
 
-    void Disconnect_Click(object sender, RoutedEventArgs e) { _wanted = null; Disconnect("Elige un celular para conectar"); }
+    void Disconnect_Click(object sender, RoutedEventArgs e)
+    {
+        _wanted = null;
+        Disconnect("Elige un celular para conectar");
+        InstallUpdateIfIdle();
+    }
+
+    void Update_Click(object sender, RoutedEventArgs e) { if (_updater.Install()) Close(); }
+
+    /// <summary>Con una version nueva descargada y sin celular conectado, se actualiza y se reabre sola.</summary>
+    void InstallUpdateIfIdle()
+    {
+        if (_updater.ReadyVersion == null || _session != null || _wanted != null) return;
+        if (_updater.Install()) Close();
+    }
 
     void CopyObsUrl_Click(object sender, RoutedEventArgs e) => Clipboard.SetText(TsRelay.Url);
 

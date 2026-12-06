@@ -15,6 +15,7 @@ struct PodcamMacApp: App {
                 .environmentObject(model.discovery)
                 .environmentObject(model.camera)
                 .environmentObject(model.relay)
+                .environmentObject(model.updater)
                 .frame(minWidth: 860, minHeight: 480)
         }
     }
@@ -25,6 +26,7 @@ final class AppModel: ObservableObject {
     let discovery = Discovery()
     let camera = VirtualCamera()
     let relay = TSRelay()
+    let updater = Updater()
     let display = AVSampleBufferDisplayLayer()
 
     @Published private(set) var connectedTo: PhoneSource?
@@ -52,6 +54,8 @@ final class AppModel: ObservableObject {
         decoder.onFrame = { [weak self] pb, _ in self?.handleFrame(pb) }
         discovery.start()
         relay.start()
+        updater.isBusy = { [weak self] in self?.connectedTo != nil }
+        updater.start()
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.updateStats() }
     }
 
@@ -108,6 +112,7 @@ final class AppModel: ObservableObject {
         generation += 1
         stream?.cancel()
         finish("Elige un celular para conectar")
+        updater.installIfIdle()
     }
 
     /// Se corto la conexion sin que el usuario la cerrara: reintenta cada 2 s hasta que vuelva.
@@ -190,6 +195,7 @@ struct ContentView: View {
     @EnvironmentObject var discovery: Discovery
     @EnvironmentObject var camera: VirtualCamera
     @EnvironmentObject var relay: TSRelay
+    @EnvironmentObject var updater: Updater
 
     var body: some View {
         HSplitView {
@@ -257,6 +263,16 @@ struct ContentView: View {
             }
             if model.connectedTo != nil {
                 Button("Desconectar", role: .destructive) { model.disconnect() }
+            }
+            Section("Version \(updater.currentVersion)") {
+                if let text = updater.state.text {
+                    Text(text).font(.caption).foregroundStyle(.secondary)
+                } else if updater.state == .upToDate {
+                    Text("Al dia").font(.caption).foregroundStyle(.secondary)
+                }
+                if case .ready = updater.state {
+                    Button("Actualizar ahora") { updater.installNow() }
+                }
             }
         }
         .listStyle(.sidebar)

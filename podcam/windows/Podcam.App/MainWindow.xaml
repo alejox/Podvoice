@@ -50,6 +50,10 @@
                     <TextBlock TextWrapping="Wrap" FontSize="12" Text="Formato de entrada: mpegts"/>
                     <TextBlock x:Name="ObsStatus" FontSize="12" Foreground="{StaticResource Muted}"/>
 
+                    <TextBlock x:Name="VersionLabel" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Muted}" Margin="0,18,0,2"/>
+                    <TextBlock x:Name="UpdateStatus" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource Muted}"/>
+                    <Button x:Name="UpdateButton" Content="Actualizar ahora" Click="Update_Click" Margin="0,4,0,0" Visibility="Collapsed"/>
+
                     <Button x:Name="DisconnectButton" Content="Desconectar" Click="Disconnect_Click" Margin="0,18,0,0" Visibility="Collapsed"/>
                 </StackPanel>
             </ScrollViewer>

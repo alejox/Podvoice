@@ -14,10 +14,12 @@ echo.
 echo Listo: la camara virtual Podcam quedo registrada.
 echo Abre Podcam.exe y marca "Camara virtual Podcam".
 echo.
+if /i "%~1"=="/q" exit /b 0
 pause
 exit /b 0
 :fallo
 echo.
 echo No se pudo registrar la camara. Cierra Podcam y las apps de video e intentalo de nuevo.
+if /i "%~1"=="/q" exit /b 1
 pause
 exit /b 1

@@ -4,6 +4,11 @@ on:
     paths: ["podcam/**", ".github/workflows/podcam.yml"]
   workflow_dispatch:
 
+env:
+  # Cada ejecucion de CI es una version nueva: las apps de escritorio se actualizan solas con ella.
+  BUILD: ${{ github.run_number }}
+  VERSION: 0.1.${{ github.run_number }}
+
 jobs:
   apple:
     runs-on: macos-15
@@ -31,24 +36,25 @@ jobs:
           set -o pipefail
           xcodebuild -project Podcam.xcodeproj -scheme PodcamiOS -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd-ios" \
-            CODE_SIGNING_ALLOWED=NO build | xcbeautify --quiet || \
+            MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD CODE_SIGNING_ALLOWED=NO build | xcbeautify --quiet || \
           (xcodebuild -project Podcam.xcodeproj -scheme PodcamiOS -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd-ios" \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|warning: .*(deprecated|unused)" | head -50; exit 1)
+            MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|warning: .*(deprecated|unused)" | head -50; exit 1)
       - name: Compilar app Mac + extension de camara
         run: |
           set -o pipefail
           xcodebuild -project Podcam.xcodeproj -scheme PodcamMac -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd-mac" \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build | xcbeautify --quiet || \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD CODE_SIGNING_ALLOWED=NO build | xcbeautify --quiet || \
           (xcodebuild -project Podcam.xcodeproj -scheme PodcamMac -configuration Release \
             -destination 'generic/platform=macOS' -derivedDataPath "$RUNNER_TEMP/dd-mac" \
-            CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:" | head -50; exit 1)
+            MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:" | head -50; exit 1)
       - name: Revisar bundle Mac
         run: |
           APP="$RUNNER_TEMP/dd-mac/Build/Products/Release/Podcam.app"
           ls -R "$APP/Contents/Library/SystemExtensions" | head -20
           test -d "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension"
+          plutil -p "$APP/Contents/Info.plist" | grep -E "CFBundleShortVersionString|CFBundleVersion"
           plutil -p "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension/Contents/Info.plist" | grep -A2 CMIOExtension
       - name: Empaquetar DMG (Mac) e IPA (iPhone)
         run: |
@@ -63,19 +69,19 @@ jobs:
           cp -R "$APP" "$RUNNER_TEMP/dmg/"
           ln -s /Applications "$RUNNER_TEMP/dmg/Aplicaciones"
           cp dist/LEEME-Mac.txt "$RUNNER_TEMP/dmg/LEEME.txt"
-          hdiutil create -volname Podcam -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/out/Podcam-0.1.0-mac.dmg"
-          hdiutil verify "$RUNNER_TEMP/out/Podcam-0.1.0-mac.dmg"
+          hdiutil create -volname Podcam -srcfolder "$RUNNER_TEMP/dmg" -ov -format UDZO "$RUNNER_TEMP/out/Podcam-mac.dmg"
+          hdiutil verify "$RUNNER_TEMP/out/Podcam-mac.dmg"
 
           IOSAPP=$(ls -d "$RUNNER_TEMP"/dd-ios/Build/Products/Release-iphoneos/*.app | head -1)
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           cp -R "$IOSAPP" "$RUNNER_TEMP/ipa/Payload/"
-          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/Podcam-0.1.0-ios-sin-firmar.ipa" Payload)
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$RUNNER_TEMP/out/Podcam-ios-sin-firmar.ipa" Payload)
 
           # Proyecto Xcode listo para instalar en el iPhone con un Apple ID gratis.
           mkdir -p "$RUNNER_TEMP/xc"
           rsync -a --exclude .build --exclude '*.xcuserstate' --exclude xcuserdata ./ "$RUNNER_TEMP/xc/Podcam-iPhone/"
           cp dist/COMO-INSTALAR-EN-IPHONE.txt "$RUNNER_TEMP/xc/Podcam-iPhone/"
-          (cd "$RUNNER_TEMP/xc" && zip -qry "$RUNNER_TEMP/out/Podcam-0.1.0-iphone-xcode.zip" Podcam-iPhone)
+          (cd "$RUNNER_TEMP/xc" && zip -qry "$RUNNER_TEMP/out/Podcam-iphone-xcode.zip" Podcam-iPhone)
           ls -la "$RUNNER_TEMP/out"
       - uses: actions/upload-artifact@v4
         with:
@@ -91,7 +97,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: "17" }
-      - run: ./gradlew --no-daemon assembleDebug lintDebug
+      - run: ./gradlew --no-daemon -PversionCode=$BUILD -PversionName=$VERSION assembleDebug lintDebug
       - uses: actions/upload-artifact@v4
         with:
           name: Podcam-android-debug
@@ -123,7 +129,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Publicar app
         run: |
-          dotnet publish Podcam.App -c Release -o publish/Podcam --self-contained true -p:PublishSingleFile=false
+          dotnet publish Podcam.App -c Release -o publish/Podcam --self-contained true -p:PublishSingleFile=false -p:Version=$env:VERSION
           Copy-Item native/build/Release/*.dll publish/Podcam/
           Copy-Item dist/* publish/Podcam/
           Get-ChildItem publish/Podcam | Select-Object -First 50 Name
@@ -150,36 +156,151 @@ jobs:
           path: podcam/windows/publish/Podcam
 
   release:
-    # Publica los instaladores en una Release de prueba con enlace directo (sin iniciar sesion en GitHub).
-    if: github.ref == 'refs/heads/claude/inspiring-lovelace-w9u5o4' || github.event_name == 'workflow_dispatch'
+    # Publica los instaladores y latest.json (lo consultan las apps de Mac y Windows para actualizarse solas).
+    if: github.ref_name == github.event.repository.default_branch || github.ref_name == 'claude/inspiring-lovelace-w9u5o4' || github.event_name == 'workflow_dispatch'
     needs: [apple, android, windows]
     runs-on: ubuntu-latest
+    concurrency: { group: podcam-release, cancel-in-progress: false }
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      TAG: podcam-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: art
-      - name: Preparar archivos
+      - name: No publicar una version mas vieja que la actual
+        id: guard
+        run: |
+          current=$(curl -fsSL "https://github.com/$GH_REPO/releases/download/$TAG/latest.json" | jq -r .build || echo 0)
+          echo "publicada: ${current:-0}, esta: $BUILD"
+          if [ "${current:-0}" -ge "$BUILD" ] 2>/dev/null; then echo "skip=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Preparar archivos y latest.json
+        if: steps.guard.outputs.skip != 'true'
         run: |
           mkdir out
           cp art/Podcam-apple/* out/
-          cp art/Podcam-android-debug/*.apk out/Podcam-0.1.0-android.apk
-          (cd art/Podcam-windows && zip -qr ../../out/Podcam-0.1.0-windows.zip .)
+          cp art/Podcam-android-debug/*.apk out/Podcam-android.apk
+          (cd art/Podcam-windows && zip -qr ../../out/Podcam-windows.zip .)
+          base="https://github.com/$GH_REPO/releases/download/$TAG"
+          sha() { sha256sum "out/$1" | cut -d' ' -f1; }
+          jq -n --arg v "$VERSION" --argjson b "$BUILD" --arg c "$GITHUB_SHA" --arg d "$(date -u +%FT%TZ)" \
+            --arg base "$base" --arg mac "$(sha Podcam-mac.dmg)" --arg win "$(sha Podcam-windows.zip)" --arg apk "$(sha Podcam-android.apk)" \
+            '{version:$v, build:$b, commit:$c, date:$d,
+              mac:{url:($base+"/Podcam-mac.dmg"), sha256:$mac},
+              windows:{url:($base+"/Podcam-windows.zip"), sha256:$win},
+              android:{url:($base+"/Podcam-android.apk"), sha256:$apk}}' > latest.json
+          cat latest.json
           ls -la out
-      - name: Publicar Release "podcam-latest"
+      - name: Publicar en la Release "podcam-latest"
+        if: steps.guard.outputs.skip != 'true'
         run: |
-          gh release delete podcam-latest -y --cleanup-tag || true
-          cat > notes.md <<'EOF'
-          Version de prueba de Podcam (compilada automaticamente desde la rama de desarrollo).
+          cat > notes.md <<EOF
+          Podcam $VERSION, compilada automaticamente desde \`${GITHUB_SHA::7}\`.
+          Las apps de **Mac** y **Windows** se actualizan solas a la ultima version.
 
-          - **Mac:** `Podcam-0.1.0-mac.dmg` - sin firma de Apple: abrir con clic derecho > Abrir. La camara virtual necesita la firma de Apple Developer.
-          - **iPhone (gratis):** `Podcam-0.1.0-iphone-xcode.zip` - proyecto de Xcode: abrelo en el Mac y pulsa Run con tu Apple ID (instrucciones dentro).
-          - **iPhone (sin firmar):** `Podcam-0.1.0-ios-sin-firmar.ipa` - para firmarlo con otra herramienta.
-          - **Android:** `Podcam-0.1.0-android.apk`
-          - **Windows:** `Podcam-0.1.0-windows.zip` - la camara virtual requiere Windows 11 y registrar `podcam_vcam.dll` como administrador.
+          - **Mac:** \`Podcam-mac.dmg\` - sin firma de Apple: la primera vez abrir con clic derecho > Abrir.
+          - **Windows:** \`Podcam-windows.zip\` - descomprimir y ejecutar \`instalar-camara.cmd\` una vez.
+          - **Android:** \`Podcam-android.apk\`
+          - **iPhone (gratis):** \`Podcam-iphone-xcode.zip\` - proyecto de Xcode: Run con tu Apple ID (instrucciones dentro).
           EOF
-          gh release create podcam-latest out/* --prerelease --target "$GITHUB_SHA" --title "Podcam 0.1.0 (prueba)" --notes-file notes.md
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "Podcam $VERSION" --notes-file notes.md
+          fi
+          # Primero los instaladores, al final latest.json: las apps nunca ven un manifiesto sin su archivo.
+          gh release upload "$TAG" out/* --clobber
+          gh release upload "$TAG" latest.json --clobber
+          gh release edit "$TAG" --title "Podcam $VERSION" --notes-file notes.md
+
+  play-store:
+    # Sube la app Android a Google Play (pista interna por defecto). Se activa al crear los secretos
+    # PLAY_SERVICE_ACCOUNT_JSON y ANDROID_KEYSTORE_* (ver podcam/PUBLICAR.md).
+    if: github.ref_name == github.event.repository.default_branch || github.ref_name == 'claude/inspiring-lovelace-w9u5o4' || github.event_name == 'workflow_dispatch'
+    needs: [android]
+    runs-on: ubuntu-latest
+    concurrency: { group: podcam-play, cancel-in-progress: false }
+    env:
+      PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      PODCAM_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      PODCAM_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      PODCAM_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - name: Configurado?
+        id: cfg
+        run: |
+          if [ -n "$PLAY_JSON" ] && [ -n "$KEYSTORE_B64" ]; then echo "on=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::Google Play sin configurar: faltan secretos (ver podcam/PUBLICAR.md)"; fi
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.on == 'true'
+      - uses: actions/setup-java@v4
+        if: steps.cfg.outputs.on == 'true'
+        with: { distribution: temurin, java-version: "17" }
+      - name: Compilar AAB firmado
+        if: steps.cfg.outputs.on == 'true'
+        working-directory: podcam/android
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+          PODCAM_KEYSTORE="$RUNNER_TEMP/upload.jks" ./gradlew --no-daemon -PversionCode=$BUILD -PversionName=$VERSION bundleRelease
+      - uses: r0adkll/upload-google-play@v1
+        if: steps.cfg.outputs.on == 'true'
+        with:
+          serviceAccountJsonPlainText: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          packageName: com.podvoice.podcam
+          releaseFiles: podcam/android/app/build/outputs/bundle/release/app-release.aab
+          track: ${{ vars.PLAY_TRACK || 'internal' }}
+          status: ${{ vars.PLAY_STATUS || 'completed' }}
+
+  testflight:
+    # Sube la app de iPhone a TestFlight / App Store Connect. Se activa al crear los secretos
+    # APPLE_TEAM_ID y ASC_* (clave de API de App Store Connect, ver podcam/PUBLICAR.md).
+    if: github.ref_name == github.event.repository.default_branch || github.ref_name == 'claude/inspiring-lovelace-w9u5o4' || github.event_name == 'workflow_dispatch'
+    needs: [apple]
+    runs-on: macos-15
+    concurrency: { group: podcam-testflight, cancel-in-progress: false }
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+    defaults:
+      run:
+        working-directory: podcam/apple
+    steps:
+      - name: Configurado?
+        id: cfg
+        working-directory: .
+        run: |
+          if [ -n "$TEAM_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_P8" ]; then echo "on=true" >> "$GITHUB_OUTPUT"
+          else echo "::notice::TestFlight sin configurar: faltan secretos (ver podcam/PUBLICAR.md)"; fi
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.on == 'true'
+      - name: Archivar y subir a App Store Connect
+        if: steps.cfg.outputs.on == 'true'
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s' "$ASC_KEY_P8" > "$KEY"
+          AUTH=(-allowProvisioningUpdates -authenticationKeyPath "$KEY" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+          xcodebuild archive -project Podcam.xcodeproj -scheme PodcamiOS -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Podcam.xcarchive" \
+            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            MARKETING_VERSION=$VERSION CURRENT_PROJECT_VERSION=$BUILD "${AUTH[@]}" | xcbeautify --quiet
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Podcam.xcarchive" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" -exportPath "$RUNNER_TEMP/export" "${AUTH[@]}"
+          echo "Subida la build $BUILD ($VERSION): aparecera en TestFlight cuando Apple termine de procesarla."

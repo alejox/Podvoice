@@ -11,14 +11,28 @@ android {
         applicationId = "com.podvoice.podcam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // CI pasa -PversionCode/-PversionName con el numero de build (Play exige que suba en cada subida).
+        versionCode = (project.findProperty("versionCode") as String?)?.toInt() ?: 1
+        versionName = (project.findProperty("versionName") as String?) ?: "0.1.0"
+    }
+
+    // Firma para Google Play: CI la toma de los secretos del repo (ver podcam/PUBLICAR.md).
+    val keystore = System.getenv("PODCAM_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("upload") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("PODCAM_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PODCAM_KEY_ALIAS")
+                keyPassword = System.getenv("PODCAM_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Para publicar en Play: configura tu propia firma (signingConfig) aqui.
+            if (keystore != null) signingConfig = signingConfigs.getByName("upload")
         }
     }
     compileOptions {

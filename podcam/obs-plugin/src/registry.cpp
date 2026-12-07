@@ -10,17 +10,25 @@ namespace podcam {
 
 static std::mutex g_mutex;
 static std::vector<Link *> g_links;
+static std::vector<void *> g_sources; // en paralelo con g_links
 
-void registerLink(Link *link)
+void registerLink(Link *link, void *source)
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
 	g_links.push_back(link);
+	g_sources.push_back(source);
 }
 
 void unregisterLink(Link *link)
 {
 	std::lock_guard<std::mutex> lock(g_mutex);
-	g_links.erase(std::remove(g_links.begin(), g_links.end(), link), g_links.end());
+	for (size_t i = 0; i < g_links.size(); i++) {
+		if (g_links[i] == link) {
+			g_links.erase(g_links.begin() + static_cast<std::ptrdiff_t>(i));
+			g_sources.erase(g_sources.begin() + static_cast<std::ptrdiff_t>(i));
+			break;
+		}
+	}
 }
 
 static Link *pick()
@@ -49,6 +57,17 @@ bool sendCommand(const std::string &jsonLine)
 	std::lock_guard<std::mutex> lock(g_mutex);
 	Link *l = pick();
 	return l && l->send(jsonLine);
+}
+
+void withSource(const std::function<void(void *)> &fn)
+{
+	std::lock_guard<std::mutex> lock(g_mutex);
+	Link *l = pick();
+	if (!l)
+		return;
+	for (size_t i = 0; i < g_links.size(); i++)
+		if (g_links[i] == l && g_sources[i])
+			fn(g_sources[i]);
 }
 
 } // namespace podcam

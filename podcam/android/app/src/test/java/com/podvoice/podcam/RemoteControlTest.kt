@@ -131,6 +131,8 @@ class RemoteControlTest {
             name = "Pixel \"8\"", battery = 82, camera = "back", cameras = listOf("back", "front"),
             zoom = 1.0, minZoom = 0.5, maxZoom = 8.0, zooms = listOf(0.5, 1.0, 2.0),
             hasTorch = true, width = 3840, height = 2160, fps = 30, mbps = 30,
+            resolutions = listOf(VideoMode(3840, 2160, fps60 = true), VideoMode(1920, 1080, fps60 = true), VideoMode(1280, 720)),
+            quality = "high",
         ).toJson()
         assertEquals(
             "{\"v\":1,\"name\":\"Pixel \\\"8\\\"\",\"platform\":\"android\",\"battery\":82," +
@@ -138,11 +140,19 @@ class RemoteControlTest {
                 "\"zoom\":1,\"minZoom\":0.5,\"maxZoom\":8,\"zooms\":[0.5,1,2]," +
                 "\"torch\":false,\"hasTorch\":true,\"mic\":true,\"paused\":false," +
                 "\"focus\":\"auto\",\"lock\":false," +
-                "\"width\":3840,\"height\":2160,\"fps\":30,\"mbps\":30}", json)
-        // Es JSON valido y plano salvo las listas: se comprueba con el lector propio quitandolas.
-        val flat = json.replace(Regex("\\[[^\\]]*\\]"), "0")
+                "\"width\":3840,\"height\":2160,\"fps\":30,\"mbps\":30," +
+                "\"resolutions\":[{\"w\":3840,\"h\":2160,\"fps\":[30,60]},{\"w\":1920,\"h\":1080,\"fps\":[30,60]}," +
+                "{\"w\":1280,\"h\":720,\"fps\":[30]}],\"quality\":\"high\"}", json)
+        // Es JSON valido y plano salvo las listas: se comprueba con el lector propio quitandolas
+        // (dos pasadas: primero las listas de fps y luego la de resoluciones).
+        val lists = Regex("\\[[^\\[\\]]*\\]")
+        val flat = json.replace(lists, "0").replace(lists, "0")
         val map = MiniJson.parseFlat(flat)!!
-        assertEquals(20, map.size)
+        assertEquals(22, map.size)
+        assertEquals("high", map["quality"])
+        assertEquals(0.0, map["resolutions"])
+        // Por defecto las claves nuevas tambien estan.
+        assertTrue(DeviceState().toJson().endsWith(",\"resolutions\":[{\"w\":1280,\"h\":720,\"fps\":[30]}],\"quality\":\"normal\"}"))
         assertEquals("Pixel \"8\"", map["name"])
         assertEquals("1.25", DeviceState.num(1.25))
         assertEquals("0.05", DeviceState.num(0.05))
@@ -164,12 +174,77 @@ class RemoteControlTest {
     }
 
     @Test
+    fun resolutionAndQualityCommandsAreParsed() {
+        assertEquals(Command.Resolution(1920, 1080, 30), Command.parse("{\"cmd\":\"resolution\",\"value\":\"1920x1080@30\"}"))
+        assertEquals(Command.Resolution(3840, 2160, 60), Command.parse("{\"value\":\"3840x2160@60\",\"cmd\":\"resolution\"}\r"))
+        assertEquals(Command.Quality(VideoModes.Q_SAVER), Command.parse("{\"cmd\":\"quality\",\"value\":\"low\"}"))
+        assertEquals(Command.Quality(VideoModes.Q_NORMAL), Command.parse("{\"cmd\":\"quality\",\"value\":\"normal\"}"))
+        assertEquals(Command.Quality(VideoModes.Q_MAX), Command.parse("{\"cmd\":\"quality\",\"value\":\"high\"}"))
+        val bad = listOf(
+            "1920x1080", "1920x1080@", "1920X1080@30", "1920x1080@30fps", " 1920x1080@30", "1920 x 1080 @ 30",
+            "0x1080@30", "1920x0@30", "1920x1080@0", "-1920x1080@30", "1920x1080@-30", "1920x1080@30.0",
+            "999999x1080@30", "1920x1080@1000", "99999999999999999999x1080@30", "x@", "", "1080p",
+        )
+        for (v in bad) assertNull(v, Command.parse("{\"cmd\":\"resolution\",\"value\":\"$v\"}"))
+        assertNull(Command.parse("{\"cmd\":\"resolution\",\"value\":1080}"))
+        assertNull(Command.parse("{\"cmd\":\"resolution\",\"value\":true}"))
+        assertNull(Command.parse("{\"cmd\":\"resolution\"}"))
+        for (v in listOf("\"max\"", "\"LOW\"", "\"\"", "1", "true", "null")) assertNull(v, Command.parse("{\"cmd\":\"quality\",\"value\":$v}"))
+    }
+
+    @Test
+    fun resolutionMustBeOneOfTheOptions() {
+        val modes = listOf(VideoMode(3840, 2160), VideoMode(1920, 1080, fps60 = true), VideoMode(1280, 720))
+        assertEquals(listOf(30, 60), modes[1].rates)
+        assertEquals(listOf(30), modes[0].rates)
+        assertEquals(modes[1], VideoModes.find(modes, 1920, 1080, 60))
+        assertEquals(modes[1], VideoModes.find(modes, 1920, 1080, 30))
+        assertEquals(modes[0], VideoModes.find(modes, 3840, 2160, 30))
+        assertNull("4K no llega a 60", VideoModes.find(modes, 3840, 2160, 60))
+        assertNull("fps que no se ofrece", VideoModes.find(modes, 1920, 1080, 24))
+        assertNull("ancho distinto", VideoModes.find(modes, 1440, 1080, 30))
+        assertNull("no esta en la lista", VideoModes.find(modes, 2560, 1440, 30))
+        assertNull(VideoModes.find(emptyList(), 1280, 720, 30))
+        // Lo que anuncia el estado es justo lo que se acepta.
+        for (m in modes) for (f in m.rates) assertEquals(m, VideoModes.find(modes, m.width, m.height, f))
+    }
+
+    @Test
+    fun qualityNames() {
+        assertEquals(listOf("low", "normal", "high"), listOf(VideoModes.Q_SAVER, VideoModes.Q_NORMAL, VideoModes.Q_MAX).map { VideoModes.qualityName(it) })
+        assertEquals("normal", VideoModes.qualityName(7))
+        for (q in 0..2) assertEquals(q, VideoModes.qualityFromName(VideoModes.qualityName(q)))
+        assertNull(VideoModes.qualityFromName("maxima"))
+    }
+
+    @Test
+    fun stateWithTwelveResolutionsFits() {
+        // Peor caso razonable: nombre largo con caracteres de 3 bytes, 12 resoluciones grandes a 30 y 60.
+        val many = List(20) { VideoMode(15360 - it * 16, 8640 - it * 9, fps60 = true) }
+        val st = DeviceState(
+            name = "\u20ac".repeat(200), battery = 100, cameras = listOf("back", "front"),
+            zoom = 12.34, minZoom = 0.55, maxZoom = 123.45, zooms = listOf(0.55, 1.0, 2.0),
+            focus = "manual", width = 15360, height = 8640, fps = 60, mbps = 1000,
+            resolutions = many, quality = "normal",
+        )
+        val json = st.toJson()
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        assertTrue("${bytes.size} bytes", bytes.size < TsMuxer.MAX_STATE_JSON)
+        assertEquals("como mucho 12 entradas", 12, Regex("\\{\"w\":").findAll(json).count())
+        assertTrue(json.contains("{\"w\":15360,\"h\":8640,\"fps\":[30,60]}"))
+        assertFalse("la 13 no viaja", json.contains("\"w\":${15360 - 12 * 16},"))
+        // Y viaja entero por el PID de estado.
+        assertArrayEquals(bytes, reassemble(TsMuxer().statePackets(bytes)))
+    }
+
+    @Test
     fun badCommandsAreIgnored() {
         val bad = listOf(
             "", "hola", "{", "{}", "[1,2]", "{\"cmd\":\"zoom\"}", "{\"cmd\":\"zoom\",\"value\":\"2\"}",
             "{\"cmd\":\"zoom\",\"value\":-1}", "{\"cmd\":\"zoom\",\"value\":1e999}", "{\"cmd\":\"torch\",\"value\":1}",
             "{\"cmd\":\"camera\",\"value\":\"side\"}", "{\"cmd\":\"reboot\",\"value\":true}",
             "{\"cmd\":\"mic\",\"value\":true} sobra", "{\"cmd\":\"mic\",\"value\":{\"a\":1}}", "{\"cmd\":\"lock\",\"value\":tru",
+            "{\"cmd\":\"resolution\",\"value\":\"grande\"}", "{\"cmd\":\"quality\",\"value\":2}",
         )
         for (line in bad) assertNull(line, Command.parse(line))
     }

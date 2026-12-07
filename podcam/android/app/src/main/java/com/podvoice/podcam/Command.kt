@@ -12,8 +12,14 @@ sealed class Command {
     data class Pause(val on: Boolean) : Command()
     data class Focus(val auto: Boolean) : Command()
     data class Lock(val on: Boolean) : Command()
+    /** Resolucion y fps exactos; solo se aplica si la camara actual ofrece esa combinacion. */
+    data class Resolution(val width: Int, val height: Int, val fps: Int) : Command()
+    /** [quality] es VideoModes.Q_SAVER, Q_NORMAL o Q_MAX. */
+    data class Quality(val quality: Int) : Command()
 
     companion object {
+        private val RESOLUTION = Regex("([1-9][0-9]{1,4})x([1-9][0-9]{1,4})@([1-9][0-9]{0,2})")
+
         /** Devuelve null si la linea no es valida o el comando no se conoce (se ignora sin mas). */
         fun parse(line: String): Command? {
             val m = MiniJson.parseFlat(line.trim()) ?: return null
@@ -26,6 +32,10 @@ sealed class Command {
                 "pause" -> (v as? Boolean)?.let { Pause(it) }
                 "focus" -> when (v) { "auto" -> Focus(true); "manual" -> Focus(false); else -> null }
                 "lock" -> (v as? Boolean)?.let { Lock(it) }
+                "resolution" -> (v as? String)?.let { RESOLUTION.matchEntire(it) }?.let { r ->
+                    Resolution(r.groupValues[1].toInt(), r.groupValues[2].toInt(), r.groupValues[3].toInt())
+                }
+                "quality" -> (v as? String)?.let { VideoModes.qualityFromName(it) }?.let { Quality(it) }
                 else -> null
             }
         }

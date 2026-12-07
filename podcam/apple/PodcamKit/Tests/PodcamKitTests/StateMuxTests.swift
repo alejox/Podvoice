@@ -59,7 +59,7 @@ final class StateMuxTests: XCTestCase {
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
         XCTAssertEqual(Set(obj.keys), ["v", "name", "platform", "battery", "camera", "cameras", "zoom", "minZoom", "maxZoom",
                                        "zooms", "torch", "hasTorch", "mic", "paused", "focus", "lock",
-                                       "width", "height", "fps", "mbps"])
+                                       "width", "height", "fps", "mbps", "resolutions", "quality"])
     }
 
     func testContinuityAcrossMessagesAndLongNames() {
@@ -154,5 +154,172 @@ final class StateMuxTests: XCTestCase {
         XCTAssertNil(p(#"{"cmd":"torch","value":1}"#))
         XCTAssertNil(p(#"{"cmd":"desconocido","value":1}"#))
         XCTAssertNil(p(#"{"cmd":"camera","value":""# + String(repeating: "a", count: 2000) + #""}"#))
+    }
+
+    // MARK: - Ampliacion 2: resolucion y calidad
+
+    private func twelveResolutions() -> [PhoneResolution] {
+        let sizes = [(7680, 4320), (4032, 2268), (3840, 2160), (3264, 1836), (2560, 1440), (1920, 1080),
+                     (1600, 900), (1280, 720), (1024, 576), (960, 540), (854, 480), (640, 360)]
+        return sizes.map { PhoneResolution(w: $0.0, h: $0.1, fps: [24, 25, 30, 50, 60, 120, 240]) }
+    }
+
+    func testStateDefaultsForNewKeys() {
+        let s = sample()
+        XCTAssertEqual(s.resolutions, [])
+        XCTAssertEqual(s.quality, "normal")
+        XCTAssertEqual(PhoneState().quality, "normal")
+    }
+
+    func testStateRoundTripWithResolutionsAndQuality() throws {
+        var s = sample()
+        s.resolutions = [PhoneResolution(w: 3840, h: 2160, fps: [30, 60]),
+                         PhoneResolution(w: 1920, h: 1080, fps: [30, 60]),
+                         PhoneResolution(w: 1280, h: 720, fps: [30])]
+        s.quality = "high"
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        let json = try enc.encode(s)
+        let text = String(decoding: json, as: UTF8.self)
+        XCTAssertTrue(text.contains(#""quality":"high""#), text)
+        XCTAssertTrue(text.contains(#""resolutions":[{"fps":[30,60],"h":2160,"w":3840},{"fps":[30,60],"h":1080,"w":1920},{"fps":[30],"h":720,"w":1280}]"#), text)
+        XCTAssertEqual(try JSONDecoder().decode(PhoneState.self, from: json), s)
+
+        // Y por el muxer, repartido en paquetes del PID de estado.
+        let found = states(in: TSMuxer().statePackets(s))
+        XCTAssertEqual(found, [s])
+        XCTAssertEqual(found.first?.resolutions.count, 3)
+        XCTAssertEqual(found.first?.resolutions.first, PhoneResolution(w: 3840, h: 2160, fps: [30, 60]))
+        XCTAssertEqual(found.first?.quality, "high")
+
+        var other = s
+        other.quality = "low"
+        XCTAssertNotEqual(other, s)
+        other = s
+        other.resolutions[2].fps = [30, 60]
+        XCTAssertNotEqual(other, s)
+    }
+
+    func testSpecExampleWithNewKeys() throws {
+        let text = #"{"v":1,"name":"Pixel 8","platform":"android","battery":82,"camera":"back","cameras":["back","front"],"# +
+            #""zoom":1.0,"minZoom":0.5,"maxZoom":8.0,"zooms":[0.5,1,2],"torch":false,"hasTorch":true,"mic":true,"# +
+            #""paused":false,"focus":"auto","lock":false,"width":3840,"height":2160,"fps":30,"mbps":30,"# +
+            #""resolutions":[{"w":3840,"h":2160,"fps":[30,60]},{"w":1920,"h":1080,"fps":[30,60]},{"w":1280,"h":720,"fps":[30]}],"# +
+            #""quality":"normal"}"#
+        let s = try JSONDecoder().decode(PhoneState.self, from: Data(text.utf8))
+        XCTAssertEqual(s.resolutions, [PhoneResolution(w: 3840, h: 2160, fps: [30, 60]),
+                                       PhoneResolution(w: 1920, h: 1080, fps: [30, 60]),
+                                       PhoneResolution(w: 1280, h: 720, fps: [30])])
+        XCTAssertEqual(s.quality, "normal")
+        XCTAssertEqual(s.width, 3840)
+        XCTAssertEqual(s.mbps, 30)
+    }
+
+    func testOldStateWithoutNewKeysStillDecodes() throws {
+        // JSON completo de una app anterior a la ampliacion 2.
+        let text = #"{"v":1,"name":"Pixel 8","platform":"android","battery":82,"camera":"back","cameras":["back","front"],"# +
+            #""zoom":1.0,"minZoom":0.5,"maxZoom":8.0,"zooms":[0.5,1,2],"torch":false,"hasTorch":true,"mic":true,"# +
+            #""paused":false,"focus":"auto","lock":false,"width":3840,"height":2160,"fps":30,"mbps":30}"#
+        let s = try JSONDecoder().decode(PhoneState.self, from: Data(text.utf8))
+        XCTAssertEqual(s.name, "Pixel 8")
+        XCTAssertEqual(s.height, 2160)
+        XCTAssertEqual(s.fps, 30)
+        XCTAssertEqual(s.resolutions, [])
+        XCTAssertEqual(s.quality, "", "sin la clave no se inventa una calidad")
+    }
+
+    func testMalformedNewKeysDoNotInvalidateState() throws {
+        func decode(_ extra: String) throws -> PhoneState {
+            try JSONDecoder().decode(PhoneState.self, from: Data((#"{"v":1,"name":"X","zoom":2,"# + extra + "}").utf8))
+        }
+        var s = try decode(#""resolutions":"muchas","quality":3"#)
+        XCTAssertEqual(s.name, "X")
+        XCTAssertEqual(s.zoom, 2)
+        XCTAssertEqual(s.resolutions, [])
+        XCTAssertEqual(s.quality, "")
+        s = try decode(#""resolutions":[{"w":1280,"h":720}],"quality":"low""#)
+        XCTAssertEqual(s.resolutions, [PhoneResolution(w: 1280, h: 720, fps: [])])
+        XCTAssertEqual(s.quality, "low")
+        s = try decode(#""resolutions":[{"w":"ancho","h":720,"fps":[30]}],"quality":"high""#)
+        XCTAssertEqual(s.resolutions, [])
+        XCTAssertEqual(s.quality, "high")
+    }
+
+    func testTwelveResolutionsFitInStateMessage() throws {
+        // Peor caso razonable: 12 resoluciones con muchos fps y un nombre de celular largo.
+        var s = sample(name: String(repeating: "ñ", count: 120))
+        s.cameras = ["back", "front"]
+        s.zooms = [0.5, 1, 2, 3, 5]
+        s.resolutions = twelveResolutions()
+        s.quality = "normal"
+        XCTAssertEqual(s.resolutions.count, PhoneState.maxResolutions)
+        let msg = try XCTUnwrap(StatePacket.message(s))
+        let len = Int(msg[4]) << 8 | Int(msg[5])
+        XCTAssertEqual(len, msg.count - 6)
+        XCTAssertLessThanOrEqual(len, StatePacket.maxJSONBytes)
+        XCTAssertLessThanOrEqual(len, 4096)
+        XCTAssertLessThan(len, 2048, "debe quedar margen de sobra")
+
+        let data = TSMuxer().statePackets(s)
+        XCTAssertGreaterThan(data.count, 188 * 3)
+        XCTAssertEqual(data.count % 188, 0)
+        XCTAssertEqual(states(in: data), [s])
+    }
+
+    func testNewCommandsRoundTrip() {
+        let all: [PhoneCommand] = [.resolution(width: 3840, height: 2160, fps: 30), .resolution(width: 1920, height: 1080, fps: 60),
+                                   .resolution(width: 1280, height: 720, fps: 30),
+                                   .quality("low"), .quality("normal"), .quality("high")]
+        for c in all {
+            let line = c.line()
+            XCTAssertEqual(line.last, 0x0A)
+            XCTAssertLessThanOrEqual(line.count, PhoneCommand.maxLineBytes)
+            XCTAssertEqual(line.filter { $0 == 0x0A }.count, 1)
+            XCTAssertEqual(PhoneCommand.parse(line), c)
+            XCTAssertEqual(PhoneCommand.parse(line.dropLast()), c)
+        }
+        XCTAssertEqual(String(decoding: PhoneCommand.resolution(width: 1920, height: 1080, fps: 30).line(), as: UTF8.self),
+                       "{\"cmd\":\"resolution\",\"value\":\"1920x1080@30\"}\n")
+        XCTAssertEqual(String(decoding: PhoneCommand.quality("high").line(), as: UTF8.self),
+                       "{\"cmd\":\"quality\",\"value\":\"high\"}\n")
+        XCTAssertNotEqual(PhoneCommand.resolution(width: 1920, height: 1080, fps: 30),
+                          PhoneCommand.resolution(width: 1920, height: 1080, fps: 60))
+    }
+
+    func testNewCommandParsing() {
+        func p(_ s: String) -> PhoneCommand? { PhoneCommand.parse(Data(s.utf8)) }
+        func res(_ v: String) -> PhoneCommand? { p(#"{"cmd":"resolution","value":""# + v + #""}"#) }
+        XCTAssertEqual(res("1920x1080@30"), .resolution(width: 1920, height: 1080, fps: 30))
+        XCTAssertEqual(res("3840x2160@60"), .resolution(width: 3840, height: 2160, fps: 60))
+        XCTAssertEqual(p(#" { "value" : "1280x720@30" , "cmd" : "resolution" } "# + "\r\n"),
+                       .resolution(width: 1280, height: 720, fps: 30))
+        XCTAssertEqual(p(#"{"cmd":"quality","value":"low"}"#), .quality("low"))
+        XCTAssertEqual(p(#"{"cmd":"quality","value":"normal","extra":true}"#), .quality("normal"))
+
+        // Resoluciones mal formadas: se ignoran.
+        for bad in ["", "1920x1080", "1920x1080@", "x1080@30", "1920x@30", "@30", "1920@30", "1920x1080x3@30",
+                    "1920x1080@30@60", "1920X1080@30", "1920×1080@30", "1920 x 1080 @ 30", " 1920x1080@30", "1920x1080@30 ",
+                    "-1920x1080@30", "+1920x1080@30", "1920x1080@-30", "0x1080@30", "1920x0@30", "1920x1080@0",
+                    "1920.0x1080@30", "1920x1080@29.97", "1e3x1080@30", "anchoxalto@fps", "1080p", "4K",
+                    "123456x1080@30", "1920x1080@999999", "99999999999999999999x1@1"] {
+            XCTAssertNil(res(bad), bad)
+        }
+        XCTAssertNil(p(#"{"cmd":"resolution","value":1080}"#))
+        XCTAssertNil(p(#"{"cmd":"resolution","value":true}"#))
+        XCTAssertNil(p(#"{"cmd":"resolution","value":{"w":1920,"h":1080,"fps":30}}"#))
+        XCTAssertNil(p(#"{"cmd":"resolution","value":null}"#))
+        XCTAssertNil(p(#"{"cmd":"resolution"}"#))
+
+        // Calidades desconocidas o de otro tipo: se ignoran.
+        XCTAssertNil(p(#"{"cmd":"quality","value":"ultra"}"#))
+        XCTAssertNil(p(#"{"cmd":"quality","value":"High"}"#))
+        XCTAssertNil(p(#"{"cmd":"quality","value":""}"#))
+        XCTAssertNil(p(#"{"cmd":"quality","value":1}"#))
+        XCTAssertNil(p(#"{"cmd":"quality","value":true}"#))
+        XCTAssertNil(p(#"{"cmd":"quality"}"#))
+
+        // Los comandos anteriores no cambian.
+        XCTAssertEqual(p(#"{"cmd":"zoom","value":2}"#), .zoom(2))
+        XCTAssertEqual(p(#"{"cmd":"lock","value":true}"#), .lock(true))
     }
 }

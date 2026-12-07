@@ -37,7 +37,7 @@ data class StreamSettings(
 /**
  * Camara (Camera2) -> H.264 por hardware y microfono -> AAC; todo hacia [TsMuxer] y [sink].
  * Sin transmitir solo alimenta la vista previa (sin codificador). Los controles (zoom, linterna,
- * microfono, camara, pausa, enfoque, bloqueo) entran siempre por [command], vengan de la app o del computador.
+ * microfono, camara, pausa, enfoque, bloqueo, resolucion, calidad) entran siempre por [command], vengan de la app o del computador.
  */
 class Streamer(private val ctx: Context) {
     companion object {
@@ -53,6 +53,8 @@ class Streamer(private val ctx: Context) {
     var onError: (String) -> Unit = {}
     /** Se llama (en el hilo de la camara) cada vez que cambia el estado. */
     var onState: (DeviceState) -> Unit = {}
+    /** Se llama (en el hilo de la camara) cuando un comando cambia la resolucion, los fps o la calidad elegidos. */
+    var onSettings: (StreamSettings) -> Unit = {}
     @Volatile var state = DeviceState()
         private set
 
@@ -163,9 +165,27 @@ class Streamer(private val ctx: Context) {
                 }
                 is Command.Focus -> { focusAuto = c.auto; applyControls() }
                 is Command.Lock -> { lock = c.on; applyControls() }
+                is Command.Resolution -> {
+                    resolve() // por si aun no se leyeron las opciones de esta camara
+                    val m = VideoModes.find(modes, c.width, c.height, c.fps)
+                    if (m != null) changeSettings(settings.copy(height = m.height, fps = c.fps))
+                }
+                is Command.Quality -> changeSettings(settings.copy(quality = c.quality))
             }
             publishState()
         }
+    }
+
+    /**
+     * Cambio en caliente de resolucion, fps o calidad: se guarda como preferencia y sync() reabre camara y
+     * codificador (igual que al cambiar de camara). Los clientes siguen conectados y el codificador nuevo
+     * empieza con un keyframe, que sale con PAT/PMT + estado + SPS/PPS nuevos.
+     */
+    private fun changeSettings(s: StreamSettings) {
+        if (s == settings) return
+        settings = s
+        onSettings(s) // antes que el estado: la interfaz lee los ajustes al recibirlo
+        sync()
     }
 
     fun requestKeyFrame() {
@@ -217,6 +237,8 @@ class Streamer(private val ctx: Context) {
             focus = if (focusAuto) "auto" else "manual",
             lock = lock,
             width = mode.width, height = mode.height, fps = fps, mbps = mbps,
+            resolutions = modes,
+            quality = VideoModes.qualityName(settings.quality),
         )
         if (st == state) return
         state = st
@@ -402,6 +424,7 @@ class Streamer(private val ctx: Context) {
                 if (paused) { needKey = true; continue }
                 if (needKey && !key) continue
                 needKey = false
+                if (encoder !== codec) break // ya hay otro codificador (cambio de resolucion): no mezclar
                 emit(key) { it.muxVideo(data, info.presentationTimeUs, key) }
             }
         } catch (e: IllegalStateException) { /* encoder detenido */ }

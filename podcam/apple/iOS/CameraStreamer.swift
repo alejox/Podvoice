@@ -32,6 +32,22 @@ enum StreamQuality: Int, CaseIterable, Identifiable {
         case .maxima: return "Máxima"
         }
     }
+    /// Nombre en el protocolo (estado y comando "quality").
+    var wire: String {
+        switch self {
+        case .ahorro: return "low"
+        case .normal: return "normal"
+        case .maxima: return "high"
+        }
+    }
+    init?(wire: String) {
+        switch wire {
+        case "low": self = .ahorro
+        case "normal": self = .normal
+        case "high": self = .maxima
+        default: return nil
+        }
+    }
     private var bitsPerPixel: Double {
         switch self {
         case .ahorro: return 0.07
@@ -121,6 +137,14 @@ final class CameraStreamer: NSObject, ObservableObject,
         let encode: Bool
     }
 
+    /// Lo que debe usar el codificador de video; cada cambio de `serial` obliga a recrearlo.
+    private struct EncoderTarget {
+        var on = false
+        var fps = 30
+        var bitrate = 8_000_000
+        var serial = 0
+    }
+
     // Hilo principal.
     private var lenses = [String: Lens]()
     private var format: AVCaptureDevice.Format?
@@ -139,6 +163,11 @@ final class CameraStreamer: NSObject, ObservableObject,
     private var live = false
     private var videoPaused = false
     private var snapshot = PhoneState()
+    private var target = EncoderTarget()
+    // Solo en videoQueue: con que se creo el codificador actual.
+    private var encSerial = -1
+    private var encWidth = 0
+    private var encHeight = 0
     /// Serializa "mux + envio" para que los contadores de continuidad salgan en orden.
     private let outLock = NSLock()
 
@@ -330,11 +359,32 @@ final class CameraStreamer: NSObject, ObservableObject,
         case .lock(let on):
             exposureLocked = on
             onDevice { Self.setLock($0, on) }
+        case .resolution(let width, let height, let rate):
+            // Solo una combinacion que ofrezca la camara actual (las mismas de `resolutions`).
+            guard let o = options.first(where: { $0.width == width && $0.height == height }),
+                  o.fpsChoices.contains(rate) else { break }
+            let changed = o != option || rate != fps
+            wantHeight = o.height
+            wantFps = rate
+            UserDefaults.standard.set(wantHeight, forKey: "resH")
+            UserDefaults.standard.set(wantFps, forKey: "fps")
+            if changed {
+                refreshLens()
+                pushConfig()
+            }
+        case .quality(let name):
+            guard let q = StreamQuality(wire: name) else { break }
+            let changed = q != quality
+            quality = q
+            UserDefaults.standard.set(q.rawValue, forKey: "quality")
+            if changed { pushConfig() }
         }
         publishState()
     }
 
-    /// Ajustes que solo se cambian en el celular.
+    // Ajustes de video desde la pantalla del celular. Tambien valen mientras se transmite:
+    // pushConfig cambia el formato y recrea el codificador sin cortar a los clientes.
+
     func setResolution(_ o: VideoOption) {
         wantHeight = o.height
         UserDefaults.standard.set(o.height, forKey: "resH")
@@ -427,7 +477,8 @@ final class CameraStreamer: NSObject, ObservableObject,
             let top = device.formats.filter { usable($0) && dimensions($0) == (w, h) }.map { maxFps($0) }.max() ?? 30
             out.append(VideoOption(width: w, height: h, fpsChoices: top >= 59.9 ? [30, 60] : [30]))
         }
-        return out.sorted { $0.height > $1.height }
+        // De mayor a menor; el tope es el del estado (`resolutions`) para que selector y computador vean lo mismo.
+        return Array(out.sorted { $0.height > $1.height }.prefix(PhoneState.maxResolutions))
     }
 
     /// Formato para esa resolucion y fps: de 8 bits "video range" y con el tope de fps mas ajustado.
@@ -496,7 +547,9 @@ final class CameraStreamer: NSObject, ObservableObject,
                                zoom: zoom, minZoom: minZoom, maxZoom: maxZoom, zooms: zooms,
                                torch: torch, hasTorch: hasTorch, mic: mic, paused: paused,
                                focus: focusManual ? "manual" : "auto", lock: exposureLocked,
-                               width: option?.width ?? 0, height: option?.height ?? 0, fps: fps, mbps: mbps)
+                               width: option?.width ?? 0, height: option?.height ?? 0, fps: fps, mbps: mbps,
+                               resolutions: options.map { PhoneResolution(w: $0.width, h: $0.height, fps: $0.fpsChoices) },
+                               quality: quality.wire)
         flagLock.lock()
         let changed = state != snapshot
         snapshot = state
@@ -605,12 +658,21 @@ final class CameraStreamer: NSObject, ObservableObject,
         }
         session.commitConfiguration()
 
-        if cfg.encode {
-            let (w, h) = Self.dimensions(device.activeFormat)
-            videoEncoder.configure(width: Int32(w), height: Int32(h), fps: cfg.fps, bitrate: cfg.bitrate)
-            videoEncoder.requestKeyFrame()
-        } else {
-            videoEncoder.invalidate()
+        // El codificador se (re)crea en videoQueue con el tamano real del primer frame que llegue
+        // (ver captureOutput): asi nunca recibe un frame de otra resolucion durante un cambio en caliente.
+        flagLock.lock()
+        target.on = cfg.encode
+        target.fps = cfg.fps
+        target.bitrate = cfg.bitrate
+        target.serial += 1
+        flagLock.unlock()
+        if !cfg.encode {
+            videoQueue.async {
+                // Si entretanto se volvio a iniciar, el codificador ya es el nuevo y se deja.
+                guard !self.currentFlags().target.on else { return }
+                self.videoEncoder.invalidate()
+                self.encSerial = -1
+            }
         }
         DispatchQueue.main.async { self.revision += 1 }
     }
@@ -622,16 +684,26 @@ final class CameraStreamer: NSObject, ObservableObject,
         guard snap.live else { return }
         if output === videoOutput {
             // En pausa no se envia video; el audio sigue.
-            guard !snap.paused, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            guard !snap.paused, snap.target.on, let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+            let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+            if snap.target.serial != encSerial || w != encWidth || h != encHeight {
+                // Resolucion, fps o calidad nuevos: codificador nuevo. Su primer frame es un keyframe con
+                // SPS/PPS nuevos, y el muxer le antepone PAT/PMT + estado. Los clientes siguen conectados.
+                encSerial = snap.target.serial
+                encWidth = w
+                encHeight = h
+                videoEncoder.configure(width: Int32(w), height: Int32(h), fps: snap.target.fps, bitrate: snap.target.bitrate)
+                videoEncoder.requestKeyFrame()
+            }
             videoEncoder.encode(pb, pts: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
         } else if output === audioOutput {
             audioEncoder.encode(sampleBuffer)
         }
     }
 
-    private func currentFlags() -> (live: Bool, paused: Bool) {
+    private func currentFlags() -> (live: Bool, paused: Bool, target: EncoderTarget) {
         flagLock.lock(); defer { flagLock.unlock() }
-        return (live, videoPaused)
+        return (live, videoPaused, target)
     }
 }
 

@@ -183,6 +183,7 @@ struct ContentView: View {
         var parts = [String]()
         if let o = streamer.option { parts.append(o.label) }
         parts.append("\(streamer.fps) fps")
+        parts.append("\(streamer.mbps) Mbps")
         if streamer.battery >= 0 { parts.append("\(streamer.battery) % batería") }
         return parts.joined(separator: " · ")
     }
@@ -502,6 +503,11 @@ struct ContentView: View {
                              detail: "La forma más estable, ideal para 4K",
                              highlighted: streamer.charging)
                     linkCard(icon: "wifi", title: "WiFi · misma red", detail: wifiDetail, highlighted: false)
+                    // Resolucion y calidad vigentes: tambien se pueden cambiar desde el computador.
+                    if streamer.option != nil {
+                        Text(videoSummary).font(.system(size: 12)).foregroundColor(Theme.soft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if let error = streamer.errorMessage {
                         Text(error).font(.system(size: 12)).foregroundColor(Theme.accentSoft)
                             .fixedSize(horizontal: false, vertical: true)
@@ -515,6 +521,10 @@ struct ContentView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
+    }
+
+    private var videoSummary: String {
+        "\(streamer.option?.label ?? "") · \(resolutionDetail) · \(streamer.quality.label) · \(streamer.mbps) Mbps"
     }
 
     private var wifiDetail: String {

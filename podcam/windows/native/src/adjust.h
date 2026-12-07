@@ -71,7 +71,7 @@ public:
         size_t y = 0;
         for (size_t i = 0; i + 1 < threads && y + step < h_; i++, y += step) {
             const size_t y0 = y, y1 = y + step;
-            pool.emplace_back([=, this] { ApplyRows(sy, syPitch, suv, suvPitch, dy, duv, y0, y1); });
+            pool.emplace_back([this, sy, syPitch, suv, suvPitch, dy, duv, y0, y1] { ApplyRows(sy, syPitch, suv, suvPitch, dy, duv, y0, y1); });
         }
         ApplyRows(sy, syPitch, suv, suvPitch, dy, duv, y, h_);
         for (auto& t : pool) t.join();

@@ -11,7 +11,7 @@ pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
 find_package(Threads REQUIRED)
 
 add_library(podcam-core STATIC src/ts_demux.cpp src/decoder.cpp src/link.cpp src/connect.cpp src/registry.cpp)
-target_include_directories(podcam-core PUBLIC src)
+target_include_directories(podcam-core PUBLIC src ../windows/native/src) # adjust.h se comparte con Windows
 target_link_libraries(podcam-core PUBLIC PkgConfig::FFMPEG Threads::Threads)
 target_compile_options(podcam-core PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 
@@ -26,7 +26,7 @@ if(BUILD_PLUGIN)
   find_package(obs-frontend-api REQUIRED)
   find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
   set(CMAKE_AUTOMOC ON)
-  add_library(podcam-obs MODULE src/plugin-main.cpp src/dock.cpp src/dock.h)
+  add_library(podcam-obs MODULE src/plugin-main.cpp src/dock.cpp src/dock.h src/updater.cpp src/updater.h)
   target_compile_definitions(podcam-obs PRIVATE PODCAM_PLUGIN_VERSION="${PROJECT_VERSION}")
   target_link_libraries(podcam-obs PRIVATE podcam-core OBS::libobs OBS::obs-frontend-api Qt6::Core Qt6::Widgets)
   target_compile_options(podcam-obs PRIVATE -Wall -Wextra)

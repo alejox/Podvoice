@@ -25,6 +25,10 @@ data class DeviceState(
     val height: Int = 720,
     val fps: Int = 30,
     val mbps: Int = 4,
+    /** Opciones de la camara actual, de mayor a menor (las mismas del selector de la app). */
+    val resolutions: List<VideoMode> = listOf(VideoMode(1280, 720)),
+    /** "low", "normal" o "high". */
+    val quality: String = "normal",
 ) {
     /** Todas las claves presentes y siempre en el mismo orden. */
     fun toJson(): String = buildString {
@@ -48,6 +52,14 @@ data class DeviceState(
         append(",\"height\":").append(height)
         append(",\"fps\":").append(fps)
         append(",\"mbps\":").append(mbps)
+        append(",\"resolutions\":[")
+        resolutions.take(VideoModes.MAX_MODES).forEachIndexed { i, m ->
+            if (i > 0) append(',')
+            append("{\"w\":").append(m.width).append(",\"h\":").append(m.height)
+            append(",\"fps\":[").append(m.rates.joinToString(",")).append("]}")
+        }
+        append("]")
+        append(",\"quality\":").append(str(quality))
         append("}")
     }
 

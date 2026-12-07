@@ -1,5 +1,23 @@
 import Foundation
 
+/// Una resolucion que ofrece la camara actual del celular, con los fps que admite.
+public struct PhoneResolution: Codable, Equatable {
+    public var w: Int
+    public var h: Int
+    public var fps: [Int]
+
+    public init(w: Int, h: Int, fps: [Int]) {
+        self.w = w; self.h = h; self.fps = fps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        w = try c.decodeIfPresent(Int.self, forKey: .w) ?? 0
+        h = try c.decodeIfPresent(Int.self, forKey: .h) ?? 0
+        fps = try c.decodeIfPresent([Int].self, forKey: .fps) ?? []
+    }
+}
+
 /// Estado del celular que viaja dentro del MPEG-TS (PID 0x0120) hacia el computador.
 public struct PhoneState: Codable, Equatable {
     public var v: Int
@@ -22,19 +40,28 @@ public struct PhoneState: Codable, Equatable {
     public var height: Int
     public var fps: Int
     public var mbps: Int
+    /// Opciones del selector de la camara actual, de mayor a menor (vacio si la app es antigua).
+    public var resolutions: [PhoneResolution]
+    /// "low" (Ahorro), "normal" o "high" (Maxima); "" si la app es antigua y no lo informa.
+    public var quality: String
+
+    /// Maximo de entradas de `resolutions` que se publican.
+    public static let maxResolutions = 12
 
     public init(v: Int = 1, name: String = "", platform: String = "ios", battery: Int = -1,
                 camera: String = "back", cameras: [String] = ["back", "front"],
                 zoom: Double = 1, minZoom: Double = 1, maxZoom: Double = 1, zooms: [Double] = [1],
                 torch: Bool = false, hasTorch: Bool = false, mic: Bool = true, paused: Bool = false,
                 focus: String = "auto", lock: Bool = false,
-                width: Int = 0, height: Int = 0, fps: Int = 30, mbps: Int = 0) {
+                width: Int = 0, height: Int = 0, fps: Int = 30, mbps: Int = 0,
+                resolutions: [PhoneResolution] = [], quality: String = "normal") {
         self.v = v; self.name = name; self.platform = platform; self.battery = battery
         self.camera = camera; self.cameras = cameras
         self.zoom = zoom; self.minZoom = minZoom; self.maxZoom = maxZoom; self.zooms = zooms
         self.torch = torch; self.hasTorch = hasTorch; self.mic = mic; self.paused = paused
         self.focus = focus; self.lock = lock
         self.width = width; self.height = height; self.fps = fps; self.mbps = mbps
+        self.resolutions = resolutions; self.quality = quality
     }
 
     /// Tolerante: si falta una clave (app mas antigua o mas nueva) se usa el valor por defecto.
@@ -60,6 +87,9 @@ public struct PhoneState: Codable, Equatable {
         height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
         fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 0
         mbps = try c.decodeIfPresent(Int.self, forKey: .mbps) ?? 0
+        // Claves de la ampliacion 2: si faltan o vienen mal formadas no invalidan el resto del estado.
+        resolutions = (try? c.decodeIfPresent([PhoneResolution].self, forKey: .resolutions)) ?? []
+        quality = (try? c.decodeIfPresent(String.self, forKey: .quality)) ?? ""
     }
 }
 
@@ -72,6 +102,13 @@ public enum PhoneCommand: Equatable {
     case pause(Bool)
     case focus(String)
     case lock(Bool)
+    /// Resolucion y fps en caliente; viaja como texto "ANCHOxALTO@FPS", p. ej. "1920x1080@30".
+    case resolution(width: Int, height: Int, fps: Int)
+    /// "low", "normal" o "high".
+    case quality(String)
+
+    /// Valores validos de `quality`.
+    public static let qualities = ["low", "normal", "high"]
 
     /// Tamano maximo de una linea (incluido el salto).
     public static let maxLineBytes = 1024
@@ -88,6 +125,8 @@ public enum PhoneCommand: Equatable {
         case .pause(let b): name = "pause"; value = b
         case .focus(let s): name = "focus"; value = s
         case .lock(let b): name = "lock"; value = b
+        case .resolution(let w, let h, let f): name = "resolution"; value = "\(w)x\(h)@\(f)"
+        case .quality(let s): name = "quality"; value = s
         }
         let obj: [String: Any] = ["cmd": name, "value": value]
         var out = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data()
@@ -111,8 +150,30 @@ public enum PhoneCommand: Equatable {
         case "mic": return bool(value).map { PhoneCommand.mic($0) }
         case "pause": return bool(value).map { PhoneCommand.pause($0) }
         case "lock": return bool(value).map { PhoneCommand.lock($0) }
+        case "resolution": return (value as? String).flatMap { parseResolution($0) }
+        case "quality":
+            guard let s = value as? String, qualities.contains(s) else { return nil }
+            return .quality(s)
         default: return nil
         }
+    }
+
+    /// "1920x1080@30" -> .resolution; nil si no tiene exactamente esa forma (solo digitos, valores positivos).
+    private static func parseResolution(_ text: String) -> PhoneCommand? {
+        let byFps = text.split(separator: "@", omittingEmptySubsequences: false)
+        guard byFps.count == 2 else { return nil }
+        let size = byFps[0].split(separator: "x", omittingEmptySubsequences: false)
+        guard size.count == 2,
+              let w = number(size[0]), let h = number(size[1]), let f = number(byFps[1]) else { return nil }
+        return .resolution(width: w, height: h, fps: f)
+    }
+
+    /// Entero positivo de 1 a 5 digitos ASCII, sin signo ni espacios.
+    private static func number(_ text: Substring) -> Int? {
+        guard !text.isEmpty, text.utf8.count <= 5,
+              text.utf8.allSatisfy({ $0 >= 0x30 && $0 <= 0x39 }),
+              let n = Int(text), n > 0 else { return nil }
+        return n
     }
 
     private static func isBool(_ value: Any) -> Bool {

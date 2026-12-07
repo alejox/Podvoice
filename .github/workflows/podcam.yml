@@ -33,6 +33,7 @@ jobs:
           cd plugin
           rm -rf src data
           cp -R ../repo/podcam/obs-plugin/src src
+          cp ../repo/podcam/windows/native/src/adjust.h src/adjust.h   # ajustes de imagen, compartidos con Windows
           cp -R ../repo/podcam/obs-plugin/data data
           cp ../repo/podcam/obs-plugin/ci/CMakeLists.txt CMakeLists.txt
           python3 ../repo/podcam/obs-plugin/ci/buildspec.py buildspec.json "$VERSION"
@@ -259,6 +260,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       TAG: podcam-latest
     steps:
+      - uses: actions/checkout@v4   # para podcam/NOVEDADES.txt
       - uses: actions/download-artifact@v4
         with:
           path: art
@@ -278,12 +280,18 @@ jobs:
           (cd art/Podcam-windows && zip -qr ../../out/Podcam-windows.zip .)
           base="https://github.com/$GH_REPO/releases/download/$TAG"
           sha() { sha256sum "out/$1" | cut -d' ' -f1; }
-          jq -n --arg v "$VERSION" --argjson b "$BUILD" --arg c "$GITHUB_SHA" --arg d "$(date -u +%FT%TZ)" \
+          # Novedades de esta version: una por linea en podcam/NOVEDADES.txt (las muestra el plugin de OBS al avisar).
+          notes=$(grep -v '^[[:space:]]*\(#.*\)\?$' podcam/NOVEDADES.txt | sed 's/^[-*] *//' | jq -R . | jq -s .)
+          jq -n --arg v "$VERSION" --argjson b "$BUILD" --arg c "$GITHUB_SHA" --arg d "$(date -u +%FT%TZ)" --argjson notes "$notes" \
+            --arg omac "$(sha Podcam-obs-plugin-mac.zip)" --arg owin "$(sha Podcam-obs-plugin-windows.zip)" \
             --arg base "$base" --arg mac "$(sha Podcam-mac.dmg)" --arg win "$(sha Podcam-windows.zip)" --arg apk "$(sha Podcam-android.apk)" \
             '{version:$v, build:$b, commit:$c, date:$d,
               mac:{url:($base+"/Podcam-mac.dmg"), sha256:$mac},
               windows:{url:($base+"/Podcam-windows.zip"), sha256:$win},
-              android:{url:($base+"/Podcam-android.apk"), sha256:$apk}}' > latest.json
+              android:{url:($base+"/Podcam-android.apk"), sha256:$apk},
+              obsPlugin:{mac:{url:($base+"/Podcam-obs-plugin-mac.zip"), sha256:$omac},
+                         windows:{url:($base+"/Podcam-obs-plugin-windows.zip"), sha256:$owin}},
+              notes:$notes}' > latest.json
           cat latest.json
           ls -la out
       - name: Publicar en la Release "podcam-latest"
@@ -298,7 +306,11 @@ jobs:
           - **Android:** \`Podcam-android.apk\`
           - **OBS (sin la app de escritorio):** \`Podcam-obs-plugin-mac.zip\` / \`Podcam-obs-plugin-windows.zip\`: descomprimir y ejecutar "Instalar en OBS".
             Agrega la fuente "Podcam" y un dock de control; se conecta directo al celular por cable o WiFi.
+            El plugin avisa dentro de OBS cuando hay una version nueva y se actualiza solo.
           - **iPhone (gratis):** \`Podcam-iphone-xcode.zip\` - proyecto de Xcode: Run con tu Apple ID (instrucciones dentro).
+
+          **Novedades**
+          $(grep -v '^[[:space:]]*\(#.*\)\?$' podcam/NOVEDADES.txt | sed 's/^[-*] *//; s/^/- /')
           EOF
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "Podcam $VERSION" --notes-file notes.md

@@ -75,6 +75,7 @@ class StreamService : Service() {
         streamer = Streamer(this).apply {
             onError = { msg -> main.post { notifyStatus(msg) } }
             onState = { st -> main.post { onDeviceState(st) } }
+            onSettings = { s -> main.post { onRemoteSettings(s) } }
             configure(settings)
         }
     }
@@ -101,6 +102,15 @@ class StreamService : Service() {
 
     /** Reintenta abrir la vista previa (p. ej. tras conceder el permiso de camara). */
     fun refresh() = streamer.refresh()
+
+    /** Resolucion, fps o calidad cambiados por comando (desde el computador): se guardan como preferencia. */
+    private fun onRemoteSettings(s: StreamSettings) {
+        val merged = settings.copy(height = s.height, fps = s.fps, quality = s.quality)
+        if (merged == settings) return
+        settings = merged
+        save()
+        listener?.onDeviceState(streamer.state) // la app relee los ajustes y repinta el selector y la calidad
+    }
 
     private fun onDeviceState(st: DeviceState) {
         // La camara y el microfono tambien se cambian desde el computador: se recuerdan igual.

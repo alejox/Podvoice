@@ -7,6 +7,8 @@ import kotlin.math.roundToInt
 /** Una resolucion que admiten a la vez la camara y el codificador H.264 de este telefono. */
 data class VideoMode(val width: Int, val height: Int, val fps60: Boolean = false) {
     val label get() = VideoModes.label(height)
+    /** Cuadros por segundo que se pueden elegir en esta resolucion. */
+    val rates get() = if (fps60) listOf(30, 60) else listOf(30)
 }
 
 /** Reglas de resolucion, calidad y zoom. Sin dependencias de Android, para probarlas en la JVM. */
@@ -15,6 +17,17 @@ object VideoModes {
     const val Q_NORMAL = 1
     const val Q_MAX = 2
     const val DEFAULT_HEIGHT = 1080
+    /** Tope de opciones del selector (y de "resolutions" en el estado). */
+    const val MAX_MODES = 12
+
+    /** Calidad como viaja en el protocolo: "low" (Ahorro), "normal", "high" (Maxima). */
+    fun qualityName(quality: Int) = when (quality) { Q_SAVER -> "low"; Q_MAX -> "high"; else -> "normal" }
+
+    fun qualityFromName(name: String): Int? = when (name) { "low" -> Q_SAVER; "normal" -> Q_NORMAL; "high" -> Q_MAX; else -> null }
+
+    /** La opcion exacta ancho x alto @ fps si esta entre las de [modes]; si no, null. */
+    fun find(modes: List<VideoMode>, width: Int, height: Int, fps: Int): VideoMode? =
+        modes.firstOrNull { it.width == width && it.height == height && fps in it.rates }
 
     fun label(height: Int) = when (height) {
         4320 -> "8K"

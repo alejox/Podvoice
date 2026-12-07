@@ -47,6 +47,9 @@ target_sources(
     src/plugin-main.cpp
     src/dock.cpp
     src/dock.h
+    src/updater.cpp
+    src/updater.h
+    src/adjust.h
     src/ts_demux.cpp
     src/ts_demux.h
     src/decoder.cpp

@@ -115,6 +115,7 @@ object CameraCaps {
             val cam60 = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper >= 60 } == true
             val out = usable.groupBy { it.height }.map { (_, same) -> same.maxByOrNull { it.width }!! }
                 .sortedByDescending { it.height }
+                .take(VideoModes.MAX_MODES)
                 .map { s ->
                     val frameNs = try { map.getOutputMinFrameDuration(MediaCodec::class.java, s) } catch (_: Exception) { 0L }
                     VideoMode(s.width, s.height, fps60 = cam60 && frameNs in 1..16_700_000L && vc != null && encodes(vc, s, 60))

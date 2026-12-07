@@ -64,8 +64,18 @@ zoom, linterna, microfono, pausa, enfoque y bloqueo de exposicion.
 
 La fuente solo se conecta y decodifica mientras se muestra en OBS (opcion para dejarla siempre conectada).
 
-Requiere OBS 31 o posterior. OBS recibe el video original: los ajustes de imagen y efectos de la app se
-aplican a la vista previa y a la camara virtual, no a OBS (usa los filtros de OBS).
+El dock tambien trae:
+- **Resolucion y calidad** del celular (las opciones que ofrece su camara), que se cambian en vivo sin
+  tocar el telefono. Necesita la app del celular al dia.
+- **Imagen**: exposicion, contraste, saturacion, temperatura, tinte, vineta, zoom digital, espejo y giro,
+  con los ajustes rapidos Natural, Calido, Estudio y B/N. Los aplica el plugin sobre la fuente y se guardan
+  con ella (tambien estan en las propiedades de la fuente). Con todo en neutro no cuestan nada.
+- **Actualizaciones**: al abrir OBS (y cada 6 horas) consulta `latest.json` de la Release; si hay version
+  nueva avisa con la lista de novedades y la instala desde el dock (descarga, verifica el SHA-256 y reemplaza
+  el plugin; hay que reiniciar OBS). Las novedades salen de `NOVEDADES.txt`: una linea por cambio, se
+  edita antes de publicar.
+
+Requiere OBS 31 o posterior. Los efectos de fondo (desenfoque, etc.) de la app de Mac no estan en el plugin.
 
 Sin plugin sigue funcionando la **Fuente multimedia**: desmarca *Archivo local*, entrada
 `tcp://127.0.0.1:4748`, formato de entrada `mpegts`.

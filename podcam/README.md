@@ -47,15 +47,22 @@ App SwiftUI + extension de camara CoreMediaIO ("Podcam" aparece como camara en F
   `/Applications` y la primera vez hay que aprobar la extension en *Ajustes del Sistema › General › Elementos de inicio y extensiones*.
 - Sin cuenta, para pruebas: `systemextensionsctl developer on` con SIP desactivado.
 
-### OBS (Mac y Windows)
+### OBS (Mac y Windows): plugin Podcam
 
-Con la app Podcam del PC abierta y conectada al celular (por USB o WiFi), el video se reenvia sin
-recomprimir, en su resolucion original (hasta 4K), a `tcp://127.0.0.1:4748`:
+El plugin (`obs-plugin/`) agrega a OBS una fuente nativa **Podcam** (video y audio del celular, en su
+resolucion original hasta 4K, sin recomprimir) y un dock **Podcam** para controlar la camara: trasera/frontal,
+zoom, linterna, microfono, pausa, enfoque y bloqueo de exposicion.
 
-1. OBS › **Fuentes › + › Fuente multimedia** (Media Source).
-2. Desmarca **Archivo local**. En **Entrada** pon `tcp://127.0.0.1:4748` y en **Formato de entrada** `mpegts`.
-3. Marca **Reiniciar la reproduccion cuando la fuente se active** y deja **Retraso de reconexion** en 1-2 s,
-   para que vuelva sola si el celular se desconecta.
+1. En la app Podcam del computador: pestana **Salida › Instalar plugin de OBS** (y reinicia OBS si estaba abierto).
+2. OBS › **Fuentes › + › Podcam**. Con la app Podcam abierta y el celular conectado (USB o WiFi) el video
+   aparece solo. Tambien puede conectarse directo al celular por WiFi escribiendo su IP, sin la app del computador.
+3. OBS › **Docks › Podcam** para los controles de la camara.
+
+Requiere OBS 31 o posterior. OBS recibe el video original: los ajustes de imagen y efectos de la app se
+aplican a la vista previa y a la camara virtual, no a OBS (usa los filtros de OBS).
+
+Sin plugin sigue funcionando la **Fuente multimedia**: desmarca *Archivo local*, entrada
+`tcp://127.0.0.1:4748`, formato de entrada `mpegts`.
 
 Si el celular se desconecta (por ejemplo al bloquear el iPhone), la app del PC reintenta cada 2 s y vuelve sola.
 

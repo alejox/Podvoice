@@ -14,6 +14,7 @@ struct Snapshot {
 	bool hasSource = false;  // hay al menos una fuente Podcam
 	bool connected = false;  // esta recibiendo video
 	std::string state;       // JSON del celular (vacio si no hay)
+	std::string via;         // "USB", "WiFi" o "app Podcam"
 	uint64_t generation = 0; // cambia cuando cambia `state`
 };
 

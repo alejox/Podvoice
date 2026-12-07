@@ -51,8 +51,11 @@ jobs:
           codesign --force -s - $P
           lipo -archs $P/Contents/MacOS/podcam-obs
           otool -L $P/Contents/MacOS/podcam-obs
-          mkdir -p $RUNNER_TEMP/out
-          ditto -c -k --keepParent $P $RUNNER_TEMP/out/Podcam-obs-plugin-mac.zip
+          mkdir -p $RUNNER_TEMP/out $RUNNER_TEMP/pkg/Podcam-OBS
+          cp -R $P $RUNNER_TEMP/pkg/Podcam-OBS/
+          cp "../repo/podcam/obs-plugin/dist/Instalar en OBS.command" $RUNNER_TEMP/pkg/Podcam-OBS/
+          chmod +x "$RUNNER_TEMP/pkg/Podcam-OBS/Instalar en OBS.command"
+          ditto -c -k --keepParent $RUNNER_TEMP/pkg/Podcam-OBS $RUNNER_TEMP/out/Podcam-obs-plugin-mac.zip
       - name: Compilar (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -62,7 +65,8 @@ jobs:
           Get-ChildItem -Recurse release/RelWithDebInfo | Select-Object FullName
           Get-ChildItem -Recurse release/RelWithDebInfo -Filter *.pdb | Remove-Item
           New-Item -ItemType Directory -Force $env:RUNNER_TEMP/out | Out-Null
-          Compress-Archive -Path release/RelWithDebInfo/podcam-obs -DestinationPath $env:RUNNER_TEMP/out/Podcam-obs-plugin-windows.zip
+          Copy-Item "../repo/podcam/obs-plugin/dist/Instalar en OBS.cmd" release/RelWithDebInfo/
+          Compress-Archive -Path release/RelWithDebInfo/podcam-obs, "release/RelWithDebInfo/Instalar en OBS.cmd" -DestinationPath $env:RUNNER_TEMP/out/Podcam-obs-plugin-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Podcam-obs-${{ runner.os }}
@@ -136,7 +140,8 @@ jobs:
           set -e
           APP="$RUNNER_TEMP/dd-mac/Build/Products/Release/Podcam.app"
           # Plugin de OBS dentro de la app: se instala con un boton desde la pestana Salida.
-          ditto -x -k "$RUNNER_TEMP/obs/Podcam-obs-plugin-mac.zip" "$APP/Contents/Resources/"
+          ditto -x -k "$RUNNER_TEMP/obs/Podcam-obs-plugin-mac.zip" "$RUNNER_TEMP/obsx"
+          cp -R "$RUNNER_TEMP/obsx/Podcam-OBS/podcam-obs.plugin" "$APP/Contents/Resources/"
           codesign --force -s - "$APP/Contents/Resources/podcam-obs.plugin"
           # Firma ad-hoc (sin cuenta de Apple): permite abrir la app en Mac con Apple Silicon e Intel.
           codesign --force -s - "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension"
@@ -291,8 +296,8 @@ jobs:
           - **Mac:** \`Podcam-mac.dmg\` - sin firma de Apple: la primera vez abrir con clic derecho > Abrir.
           - **Windows:** \`Podcam-windows.zip\` - descomprimir y ejecutar \`instalar-camara.cmd\` una vez.
           - **Android:** \`Podcam-android.apk\`
-          - **OBS:** el plugin (fuente "Podcam" + dock) viene dentro de las apps de Mac y Windows: pestana Salida > Instalar plugin de OBS.
-            Tambien suelto: \`Podcam-obs-plugin-mac.zip\` y \`Podcam-obs-plugin-windows.zip\`.
+          - **OBS (sin la app de escritorio):** \`Podcam-obs-plugin-mac.zip\` / \`Podcam-obs-plugin-windows.zip\`: descomprimir y ejecutar "Instalar en OBS".
+            Agrega la fuente "Podcam" y un dock de control; se conecta directo al celular por cable o WiFi.
           - **iPhone (gratis):** \`Podcam-iphone-xcode.zip\` - proyecto de Xcode: Run con tu Apple ID (instrucciones dentro).
           EOF
           if ! gh release view "$TAG" >/dev/null 2>&1; then

@@ -39,6 +39,7 @@ Snapshot snapshot()
 		s.hasSource = true;
 		s.connected = l->connected();
 		s.state = l->state(&s.generation);
+		s.via = l->via();
 	}
 	return s;
 }

@@ -27,9 +27,6 @@ extern "C" void podcam_dock_register(void); // dock.cpp
 
 namespace {
 
-constexpr int kAppPort = 4748;   // la app Podcam de este computador reenvia aqui el video
-constexpr int kPhonePort = 4747; // puerto del celular (conexion directa por WiFi)
-
 struct PodcamSource {
 	obs_source_t *source = nullptr;
 	podcam::Link link;
@@ -37,8 +34,14 @@ struct PodcamSource {
 	std::unique_ptr<podcam::VideoDecoder> video;
 	std::unique_ptr<podcam::AudioDecoder> audio;
 	bool hardware = true;
+	bool manual = false;     // IP escrita a mano en vez de busqueda automatica
+	bool keepAlive = false;  // seguir conectado aunque la fuente no se este mostrando
+	bool showing = false;
+	bool running = false;
 	std::string host;
-	int port = 0;
+
+	void startLink();
+	void stopLink();
 
 	void makeDecoders();
 	void outputVideo(const AVFrame *f);
@@ -122,30 +125,71 @@ const char *sourceName(void *)
 	return "Podcam";
 }
 
+void PodcamSource::startLink()
+{
+	if (running)
+		return;
+	if (manual && host.empty())
+		return;
+	makeDecoders();
+	link.start(manual ? podcam::hostConnector(host, podcam::kPhonePort) : podcam::autoConnector());
+	running = true;
+}
+
+void PodcamSource::stopLink()
+{
+	if (!running)
+		return;
+	link.stop();
+	running = false;
+	{
+		// Suelta los decodificadores (y su memoria) mientras la fuente no se usa.
+		std::lock_guard<std::mutex> lock(decoderMutex);
+		video.reset();
+		audio.reset();
+	}
+	obs_source_output_video(source, nullptr);
+}
+
 void sourceUpdate(void *data, obs_data_t *settings)
 {
 	auto *s = static_cast<PodcamSource *>(data);
-	const bool direct = obs_data_get_int(settings, "mode") == 1;
-	std::string host = direct ? obs_data_get_string(settings, "host") : "127.0.0.1";
+	const bool manual = obs_data_get_int(settings, "mode") == 1;
+	std::string host = manual ? obs_data_get_string(settings, "host") : "";
 	while (!host.empty() && (host.back() == ' ' || host.back() == '\n'))
 		host.pop_back();
 	while (!host.empty() && host.front() == ' ')
 		host.erase(host.begin());
-	const int port = direct ? kPhonePort : kAppPort;
 	const bool hardware = obs_data_get_bool(settings, "hardware");
+	const bool keepAlive = obs_data_get_bool(settings, "keep_alive");
 	obs_source_set_async_unbuffered(s->source, obs_data_get_bool(settings, "low_latency"));
 
-	if (host == s->host && port == s->port && hardware == s->hardware && !s->host.empty())
-		return;
-	s->link.stop();
+	const bool changed = manual != s->manual || host != s->host || hardware != s->hardware;
+	s->manual = manual;
 	s->host = host;
-	s->port = port;
 	s->hardware = hardware;
-	obs_source_output_video(s->source, nullptr);
-	if (host.empty())
-		return;
-	s->makeDecoders();
-	s->link.start(host, port);
+	s->keepAlive = keepAlive;
+	if (changed)
+		s->stopLink();
+	if (s->showing || s->keepAlive)
+		s->startLink();
+	else
+		s->stopLink();
+}
+
+void sourceShow(void *data)
+{
+	auto *s = static_cast<PodcamSource *>(data);
+	s->showing = true;
+	s->startLink();
+}
+
+void sourceHide(void *data)
+{
+	auto *s = static_cast<PodcamSource *>(data);
+	s->showing = false;
+	if (!s->keepAlive)
+		s->stopLink();
 }
 
 void *sourceCreate(obs_data_t *settings, obs_source_t *source)
@@ -165,19 +209,13 @@ void *sourceCreate(obs_data_t *settings, obs_source_t *source)
 	s->link.onConnection = [s](bool connected) {
 		if (connected) {
 			// flujo nuevo: decodificadores limpios (el hilo de la conexion es el unico que decodifica)
-			std::unique_ptr<podcam::VideoDecoder> oldVideo;
-			std::unique_ptr<podcam::AudioDecoder> oldAudio;
-			{
-				std::lock_guard<std::mutex> lock(s->decoderMutex);
-				oldVideo = std::move(s->video);
-				oldAudio = std::move(s->audio);
-			}
 			s->makeDecoders();
 		} else {
 			obs_source_output_video(s->source, nullptr); // quita la ultima imagen
 		}
 	};
 	podcam::registerLink(&s->link);
+	s->showing = obs_source_showing(source);
 	sourceUpdate(s, settings);
 	return s;
 }
@@ -186,7 +224,7 @@ void sourceDestroy(void *data)
 {
 	auto *s = static_cast<PodcamSource *>(data);
 	podcam::unregisterLink(&s->link);
-	s->link.stop();
+	s->stopLink();
 	delete s;
 }
 
@@ -196,6 +234,7 @@ void sourceDefaults(obs_data_t *settings)
 	obs_data_set_default_string(settings, "host", "");
 	obs_data_set_default_bool(settings, "hardware", true);
 	obs_data_set_default_bool(settings, "low_latency", true);
+	obs_data_set_default_bool(settings, "keep_alive", false);
 }
 
 bool modeChanged(obs_properties_t *props, obs_property_t *, obs_data_t *settings)
@@ -212,18 +251,20 @@ obs_properties_t *sourceProperties(void *)
 	obs_properties_t *props = obs_properties_create();
 	obs_property_t *mode = obs_properties_add_list(props, "mode", "Conexion", OBS_COMBO_TYPE_LIST,
 						       OBS_COMBO_FORMAT_INT);
-	obs_property_list_add_int(mode, "App Podcam de este computador (USB o WiFi)", 0);
-	obs_property_list_add_int(mode, "Directo al celular por WiFi", 1);
+	obs_property_list_add_int(mode, "Automatica (cable USB o WiFi)", 0);
+	obs_property_list_add_int(mode, "WiFi, escribiendo la IP del celular", 1);
 	obs_property_set_modified_callback(mode, modeChanged);
 	obs_properties_add_text(props, "host", "IP del celular", OBS_TEXT_DEFAULT);
 	obs_properties_add_text(props, "help_app",
-				"Abre Podcam en este computador y conecta el celular: el video aparece aqui solo.",
+				"Abre Podcam en el celular y pulsa Iniciar. Se conecta solo, por cable o por WiFi; "
+				"no hace falta abrir Podcam en el computador.",
 				OBS_TEXT_INFO);
 	obs_properties_add_text(props, "help_direct",
-				"Escribe la IP que muestra la app del celular. No hace falta abrir Podcam en el computador.",
+				"Escribe la IP que muestra la app del celular.",
 				OBS_TEXT_INFO);
 	obs_properties_add_bool(props, "hardware", "Decodificar con la tarjeta grafica");
 	obs_properties_add_bool(props, "low_latency", "Baja latencia (sin bufer)");
+	obs_properties_add_bool(props, "keep_alive", "Seguir conectado cuando la fuente no se ve");
 	return props;
 }
 
@@ -240,6 +281,8 @@ bool obs_module_load(void)
 	info.create = sourceCreate;
 	info.destroy = sourceDestroy;
 	info.update = sourceUpdate;
+	info.show = sourceShow;
+	info.hide = sourceHide;
 	info.get_defaults = sourceDefaults;
 	info.get_properties = sourceProperties;
 	obs_register_source(&info);

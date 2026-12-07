@@ -10,7 +10,7 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET libavcodec libavutil)
 find_package(Threads REQUIRED)
 
-add_library(podcam-core STATIC src/ts_demux.cpp src/decoder.cpp src/link.cpp src/registry.cpp)
+add_library(podcam-core STATIC src/ts_demux.cpp src/decoder.cpp src/link.cpp src/connect.cpp src/registry.cpp)
 target_include_directories(podcam-core PUBLIC src)
 target_link_libraries(podcam-core PUBLIC PkgConfig::FFMPEG Threads::Threads)
 target_compile_options(podcam-core PRIVATE -Wall -Wextra -Wconversion -Wshadow)

@@ -177,7 +177,7 @@ void PodcamDock::refresh()
 	}
 	if (!snap.connected) {
 		status_->setText(QStringLiteral("Esperando al celular"));
-		detail_->setText(QStringLiteral("Abre Podcam en este computador y conecta el celular."));
+		detail_->setText(QStringLiteral("Abre Podcam en el celular y pulsa Iniciar. Se conecta solo por cable o por WiFi."));
 		setControlsEnabled(false);
 		return;
 	}
@@ -189,7 +189,7 @@ void PodcamDock::refresh()
 	}
 
 	const QString name = st.value(QStringLiteral("name")).toString(QStringLiteral("Celular"));
-	status_->setText(name);
+	status_->setText(snap.via.empty() ? name : name + QStringLiteral(" \u00B7 ") + QString::fromStdString(snap.via));
 	const int h = st.value(QStringLiteral("height")).toInt();
 	const int w = st.value(QStringLiteral("width")).toInt();
 	QString res = h >= 2160 ? QStringLiteral("4K") : h >= 1440 ? QStringLiteral("2K") : QString::number(h) + "p";

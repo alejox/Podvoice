@@ -53,10 +53,16 @@ El plugin (`obs-plugin/`) agrega a OBS una fuente nativa **Podcam** (video y aud
 resolucion original hasta 4K, sin recomprimir) y un dock **Podcam** para controlar la camara: trasera/frontal,
 zoom, linterna, microfono, pausa, enfoque y bloqueo de exposicion.
 
-1. En la app Podcam del computador: pestana **Salida › Instalar plugin de OBS** (y reinicia OBS si estaba abierto).
-2. OBS › **Fuentes › + › Podcam**. Con la app Podcam abierta y el celular conectado (USB o WiFi) el video
-   aparece solo. Tambien puede conectarse directo al celular por WiFi escribiendo su IP, sin la app del computador.
+1. Descarga `Podcam-obs-plugin-mac.zip` o `Podcam-obs-plugin-windows.zip`, descomprime y ejecuta
+   **Instalar en OBS** (en Mac, la primera vez: clic derecho › Abrir). Reinicia OBS.
+   Tambien se instala desde la app Podcam del computador: pestana **Salida › Instalar plugin de OBS**.
+2. Abre Podcam en el celular y pulsa **Iniciar**. En OBS › **Fuentes › + › Podcam**: se conecta solo,
+   **sin abrir la app Podcam del computador**. Busca en este orden: iPhone por cable (usbmuxd), Android por
+   cable (depuracion USB con el servidor adb en marcha), WiFi (Bonjour, solo en Mac por ahora) y la app
+   Podcam del computador si esta abierta. Tambien se puede escribir la IP del celular.
 3. OBS › **Docks › Podcam** para los controles de la camara.
+
+La fuente solo se conecta y decodifica mientras se muestra en OBS (opcion para dejarla siempre conectada).
 
 Requiere OBS 31 o posterior. OBS recibe el video original: los ajustes de imagen y efectos de la app se
 aplican a la vista previa y a la camara virtual, no a OBS (usa los filtros de OBS).

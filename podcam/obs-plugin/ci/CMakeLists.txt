@@ -52,6 +52,8 @@ target_sources(
     src/decoder.cpp
     src/decoder.h
     src/link.cpp
+    src/connect.cpp
+    src/connect.h
     src/link.h
     src/registry.cpp
     src/registry.h

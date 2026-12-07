@@ -64,6 +64,9 @@ final class AppModel: ObservableObject {
     private let decoder = VideoDecoder()
     private let audio = AudioPlayer()
     private let pipeline = FramePipeline()
+    private let previewLock = NSLock()
+    private var previewBusy = false
+    private var previewHidden = false
     private let work = DispatchQueue(label: "podcam.work", qos: .userInteractive)
     private var bytes = 0
     private var statsTimer: Timer?
@@ -270,8 +273,35 @@ final class AppModel: ObservableObject {
             CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
                                  Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
-        DispatchQueue.main.async { [display] in
+        // La vista previa nunca acumula frames: uno en vuelo como mucho (un frame 4K ocupa 33 MB).
+        previewLock.lock()
+        if previewBusy {
+            previewLock.unlock()
+            return
+        }
+        previewBusy = true
+        previewLock.unlock()
+        DispatchQueue.main.async { [weak self, display] in
+            defer {
+                self?.previewLock.lock()
+                self?.previewBusy = false
+                self?.previewLock.unlock()
+            }
+            // Con la ventana tapada o minimizada la capa deja de consumir: no se le da nada.
+            let visible = NSApp.windows.contains { $0.isVisible && $0.occlusionState.contains(.visible) }
+            guard visible else {
+                if self?.previewHidden == false {
+                    self?.previewHidden = true
+                    display.flush()
+                }
+                return
+            }
+            self?.previewHidden = false
             if display.status == .failed { display.flush() }
+            guard display.isReadyForMoreMediaData else {
+                display.flush()
+                return
+            }
             display.enqueue(sample)
         }
     }

@@ -142,17 +142,17 @@ class RemoteControlTest {
                 "\"focus\":\"auto\",\"lock\":false," +
                 "\"width\":3840,\"height\":2160,\"fps\":30,\"mbps\":30," +
                 "\"resolutions\":[{\"w\":3840,\"h\":2160,\"fps\":[30,60]},{\"w\":1920,\"h\":1080,\"fps\":[30,60]}," +
-                "{\"w\":1280,\"h\":720,\"fps\":[30]}],\"quality\":\"high\"}", json)
+                "{\"w\":1280,\"h\":720,\"fps\":[30]}],\"quality\":\"high\",\"hasFocusPos\":false,\"focusPos\":1}", json)
         // Es JSON valido y plano salvo las listas: se comprueba con el lector propio quitandolas
         // (dos pasadas: primero las listas de fps y luego la de resoluciones).
         val lists = Regex("\\[[^\\[\\]]*\\]")
         val flat = json.replace(lists, "0").replace(lists, "0")
         val map = MiniJson.parseFlat(flat)!!
-        assertEquals(22, map.size)
+        assertEquals(24, map.size)
         assertEquals("high", map["quality"])
         assertEquals(0.0, map["resolutions"])
         // Por defecto las claves nuevas tambien estan.
-        assertTrue(DeviceState().toJson().endsWith(",\"resolutions\":[{\"w\":1280,\"h\":720,\"fps\":[30]}],\"quality\":\"normal\"}"))
+        assertTrue(DeviceState().toJson().endsWith(",\"resolutions\":[{\"w\":1280,\"h\":720,\"fps\":[30]}],\"quality\":\"normal\",\"hasFocusPos\":false,\"focusPos\":1}"))
         assertEquals("Pixel \"8\"", map["name"])
         assertEquals("1.25", DeviceState.num(1.25))
         assertEquals("0.05", DeviceState.num(0.05))
@@ -225,7 +225,7 @@ class RemoteControlTest {
             name = "\u20ac".repeat(200), battery = 100, cameras = listOf("back", "front"),
             zoom = 12.34, minZoom = 0.55, maxZoom = 123.45, zooms = listOf(0.55, 1.0, 2.0),
             focus = "manual", width = 15360, height = 8640, fps = 60, mbps = 1000,
-            resolutions = many, quality = "normal",
+            resolutions = many, quality = "normal", hasFocusPos = true, focusPos = 0.42,
         )
         val json = st.toJson()
         val bytes = json.toByteArray(Charsets.UTF_8)
@@ -238,6 +238,105 @@ class RemoteControlTest {
     }
 
     @Test
+    fun focusPosCommandIsParsed() {
+        fun p(v: String) = Command.parse("{\"cmd\":\"focusPos\",\"value\":$v}")
+        assertEquals(Command.FocusPos(0.42), p("0.42"))
+        assertEquals(Command.FocusPos(0.0), p("0"))
+        assertEquals(Command.FocusPos(1.0), p("1"))
+        assertEquals(Command.FocusPos(0.5), Command.parse(" { \"value\" : 5e-1 , \"cmd\" : \"focusPos\" } \r"))
+        // Fuera de rango se recorta.
+        assertEquals(Command.FocusPos(1.0), p("1.5"))
+        assertEquals(Command.FocusPos(1.0), p("1e300"))
+        assertEquals(Command.FocusPos(0.0), p("-0.2"))
+        assertEquals(Command.FocusPos(0.0), p("-1e300"))
+        // Lo que no es un numero finito se ignora.
+        for (v in listOf("NaN", "nan", "Infinity", "-Infinity", "1e999", "-1e999", "\"0.5\"", "true", "null", "\"\"", "[0.5]", "{}", "0,5", ""))
+            assertNull(v, p(v))
+        assertNull(Command.parse("{\"cmd\":\"focusPos\"}"))
+        assertNull("el nombre distingue mayusculas", Command.parse("{\"cmd\":\"focuspos\",\"value\":0.5}"))
+        // El comando de modo no cambia.
+        assertEquals(Command.Focus(true), Command.parse("{\"cmd\":\"focus\",\"value\":\"auto\"}"))
+        assertEquals(Command.Focus(false), Command.parse("{\"cmd\":\"focus\",\"value\":\"manual\"}"))
+        assertNull(FocusMath.clamp(Double.NaN))
+        assertNull(FocusMath.clamp(Double.POSITIVE_INFINITY))
+        assertNull(FocusMath.clamp(Double.NEGATIVE_INFINITY))
+    }
+
+    @Test
+    fun focusPosInState() {
+        val json = DeviceState(focus = "manual", hasFocusPos = true, focusPos = 0.42).toJson()
+        assertTrue(json, json.endsWith(",\"quality\":\"normal\",\"hasFocusPos\":true,\"focusPos\":0.42}"))
+        assertTrue(json.contains("\"focus\":\"manual\""))
+        fun pos(v: Double) = DeviceState(focusPos = v).toJson().substringAfter("\"focusPos\":").removeSuffix("}")
+        assertEquals("0", pos(0.0))
+        assertEquals("1", pos(1.0))
+        assertEquals("0.5", pos(0.5))
+        assertEquals("0.42", pos(0.4249))   // 2 decimales
+        assertEquals("0.43", pos(0.425001))
+        assertEquals("1", pos(7.0))         // nunca sale del rango
+        assertEquals("0", pos(-3.0))
+        assertEquals("0", pos(Double.NaN))  // ni rompe el JSON
+        val lists = Regex("\\[[^\\[\\]]*\\]")
+        val map = MiniJson.parseFlat(json.replace(lists, "0").replace(lists, "0"))!!
+        assertEquals(true, map["hasFocusPos"])
+        assertEquals(0.42, map["focusPos"])
+    }
+
+    @Test
+    fun focusPositionAndDiopters() {
+        val min = 10f // enfoca hasta 10 cm
+        assertEquals(0f, FocusMath.diopters(1.0, min), 0f)      // lejos = infinito
+        assertEquals(10f, FocusMath.diopters(0.0, min), 0f)     // cerca = distancia minima
+        assertEquals(5.8f, FocusMath.diopters(0.42, min), 1e-5f)
+        assertEquals(0f, FocusMath.diopters(2.0, min), 0f)
+        assertEquals(10f, FocusMath.diopters(-1.0, min), 0f)
+        assertEquals(0f, FocusMath.diopters(Double.NaN, min), 0f)
+        assertEquals(0f, FocusMath.diopters(0.3, 0f), 0f)       // foco fijo
+        assertEquals(0f, FocusMath.diopters(0.3, Float.NaN), 0f)
+        assertEquals(1.0, FocusMath.position(0f, min)!!, 0.0)
+        assertEquals(0.0, FocusMath.position(10f, min)!!, 0.0)
+        assertEquals(0.42, FocusMath.position(5.8f, min)!!, 1e-6)
+        assertEquals(0.0, FocusMath.position(12f, min)!!, 0.0)  // algunos lentes pasan del minimo
+        assertEquals(1.0, FocusMath.position(-0.5f, min)!!, 0.0)
+        assertNull(FocusMath.position(Float.NaN, min))
+        assertNull(FocusMath.position(Float.POSITIVE_INFINITY, min))
+        assertNull(FocusMath.position(1f, 0f))
+        assertNull(FocusMath.position(1f, Float.NaN))
+        // Ida y vuelta en todo el recorrido del deslizador.
+        for (m in listOf(3.5f, 10f, 14.285714f)) for (i in 0..100) {
+            val p = i / 100.0
+            val d = FocusMath.diopters(p, m)
+            assertTrue(d in 0f..m)
+            assertEquals(p, FocusMath.position(d, m)!!, 1e-6)
+            assertEquals(p, FocusMath.round2(FocusMath.position(d, m)!!), 0.0)
+        }
+    }
+
+    @Test
+    fun focusReportsAreLimited() {
+        assertEquals(0.42, FocusMath.round2(0.4249), 0.0)
+        assertEquals(0.43, FocusMath.round2(0.4251), 0.0)
+        // Como mucho 4 por segundo.
+        assertFalse(FocusMath.shouldReport(0.40, 0.80, 0))
+        assertFalse(FocusMath.shouldReport(0.40, 0.80, 249))
+        assertTrue(FocusMath.shouldReport(0.40, 0.80, 250))
+        assertTrue(FocusMath.shouldReport(0.40, 0.80, 60_000))
+        // Y solo si cambio en 0.01 o mas (a 2 decimales).
+        assertFalse(FocusMath.shouldReport(0.40, 0.40, 1000))
+        assertFalse(FocusMath.shouldReport(0.40, 0.404, 1000))
+        assertTrue(FocusMath.shouldReport(0.40, 0.41, 1000))
+        assertTrue(FocusMath.shouldReport(0.40, 0.39, 1000))
+        // Un lente que se mueve durante 1 s a 30 resultados por segundo: 4 envios como mucho.
+        var sent = 0.0; var at = 0L; var count = 0
+        for (i in 1..30) {
+            val now = 1000L + i * 33
+            val pos = i / 30.0
+            if (FocusMath.shouldReport(sent, pos, now - at)) { sent = FocusMath.round2(pos); at = now; count++ }
+        }
+        assertTrue("$count", count in 1..4)
+    }
+
+    @Test
     fun badCommandsAreIgnored() {
         val bad = listOf(
             "", "hola", "{", "{}", "[1,2]", "{\"cmd\":\"zoom\"}", "{\"cmd\":\"zoom\",\"value\":\"2\"}",
@@ -245,6 +344,7 @@ class RemoteControlTest {
             "{\"cmd\":\"camera\",\"value\":\"side\"}", "{\"cmd\":\"reboot\",\"value\":true}",
             "{\"cmd\":\"mic\",\"value\":true} sobra", "{\"cmd\":\"mic\",\"value\":{\"a\":1}}", "{\"cmd\":\"lock\",\"value\":tru",
             "{\"cmd\":\"resolution\",\"value\":\"grande\"}", "{\"cmd\":\"quality\",\"value\":2}",
+            "{\"cmd\":\"focusPos\",\"value\":\"cerca\"}", "{\"cmd\":\"focusPos\",\"value\":1e999}", "{\"cmd\":\"focus\",\"value\":0.5}",
         )
         for (line in bad) assertNull(line, Command.parse(line))
     }

@@ -50,6 +50,9 @@ final class StateMuxTests: XCTestCase {
         XCTAssertEqual(Array(b[4..<8]), [0x50, 0x43, 0x53, 0x31])
         let len = Int(b[8]) << 8 | Int(b[9])
         XCTAssertGreaterThan(len, 184 - 6, "este estado debe ocupar mas de un paquete")
+        // Con las claves de la ampliacion 3 el JSON de muestra mide 358 bytes: sigue cabiendo en dos
+        // paquetes (178 + 184 = 362), que es lo que suponen las lecturas de mas abajo.
+        XCTAssertLessThanOrEqual(len, 178 + 184, "este estado debe caber en dos paquetes")
         XCTAssertEqual(data.count, (6 + len + 183) / 184 * 188)
         XCTAssertEqual(b[188 + 1] & 0x40, 0, "los paquetes de continuacion van sin PUSI")
         XCTAssertEqual(b[188 + 3], 0x11)
@@ -59,7 +62,8 @@ final class StateMuxTests: XCTestCase {
         let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
         XCTAssertEqual(Set(obj.keys), ["v", "name", "platform", "battery", "camera", "cameras", "zoom", "minZoom", "maxZoom",
                                        "zooms", "torch", "hasTorch", "mic", "paused", "focus", "lock",
-                                       "width", "height", "fps", "mbps", "resolutions", "quality"])
+                                       "width", "height", "fps", "mbps", "resolutions", "quality",
+                                       "hasFocusPos", "focusPos"])
     }
 
     func testContinuityAcrossMessagesAndLongNames() {
@@ -321,5 +325,151 @@ final class StateMuxTests: XCTestCase {
         // Los comandos anteriores no cambian.
         XCTAssertEqual(p(#"{"cmd":"zoom","value":2}"#), .zoom(2))
         XCTAssertEqual(p(#"{"cmd":"lock","value":true}"#), .lock(true))
+    }
+
+    // MARK: - Ampliacion 3: posicion del enfoque manual
+
+    func testFocusPosDefaults() {
+        XCTAssertFalse(sample().hasFocusPos)
+        XCTAssertEqual(sample().focusPos, 0)
+        XCTAssertFalse(PhoneState().hasFocusPos)
+        XCTAssertEqual(PhoneState().focusPos, 0)
+    }
+
+    func testStateRoundTripWithFocusPos() throws {
+        var s = sample()
+        s.focus = "manual"
+        s.hasFocusPos = true
+        s.focusPos = 0.25
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        let json = try enc.encode(s)
+        let text = String(decoding: json, as: UTF8.self)
+        XCTAssertTrue(text.contains(#""hasFocusPos":true"#), text)
+        XCTAssertTrue(text.contains(#""focusPos":0.25"#), text)
+        XCTAssertEqual(try JSONDecoder().decode(PhoneState.self, from: json), s)
+
+        // Y por el muxer, con valores que no son exactos en binario.
+        for pos in [0, 0.01, 0.42, 0.99, 1] {
+            s.focusPos = pos
+            let found = states(in: TSMuxer().statePackets(s))
+            XCTAssertEqual(found, [s])
+            XCTAssertEqual(found.first?.hasFocusPos, true)
+            XCTAssertEqual(found.first?.focusPos ?? -1, pos, accuracy: 1e-9)
+        }
+
+        var other = s
+        other.focusPos = 0.5
+        XCTAssertNotEqual(other, s)
+        other = s
+        other.hasFocusPos = false
+        XCTAssertNotEqual(other, s)
+    }
+
+    func testSpecExampleWithFocusPos() throws {
+        let text = #"{"v":1,"name":"Pixel 8","platform":"android","battery":82,"camera":"back","cameras":["back","front"],"# +
+            #""zoom":1.0,"minZoom":0.5,"maxZoom":8.0,"zooms":[0.5,1,2],"torch":false,"hasTorch":true,"mic":true,"# +
+            #""paused":false,"focus":"manual","lock":false,"width":3840,"height":2160,"fps":30,"mbps":30,"# +
+            #""resolutions":[{"w":1920,"h":1080,"fps":[30,60]}],"quality":"normal","hasFocusPos":true, "focusPos":0.42}"#
+        let s = try JSONDecoder().decode(PhoneState.self, from: Data(text.utf8))
+        XCTAssertTrue(s.hasFocusPos)
+        XCTAssertEqual(s.focusPos, 0.42, accuracy: 1e-9)
+        XCTAssertEqual(s.focus, "manual")
+        XCTAssertEqual(s.quality, "normal")
+        XCTAssertEqual(s.resolutions.count, 1)
+    }
+
+    func testOldStateWithoutFocusPosStillDecodes() throws {
+        // JSON completo de una app de la ampliacion 2, sin las claves del enfoque.
+        let text = #"{"v":1,"name":"Pixel 8","platform":"android","battery":82,"camera":"back","cameras":["back","front"],"# +
+            #""zoom":1.0,"minZoom":0.5,"maxZoom":8.0,"zooms":[0.5,1,2],"torch":false,"hasTorch":true,"mic":true,"# +
+            #""paused":false,"focus":"auto","lock":false,"width":3840,"height":2160,"fps":30,"mbps":30,"# +
+            #""resolutions":[{"w":1280,"h":720,"fps":[30]}],"quality":"low"}"#
+        let s = try JSONDecoder().decode(PhoneState.self, from: Data(text.utf8))
+        XCTAssertEqual(s.name, "Pixel 8")
+        XCTAssertEqual(s.quality, "low")
+        XCTAssertEqual(s.resolutions, [PhoneResolution(w: 1280, h: 720, fps: [30])])
+        XCTAssertFalse(s.hasFocusPos, "sin la clave no hay deslizador")
+        XCTAssertEqual(s.focusPos, 0)
+    }
+
+    func testMalformedFocusKeysDoNotInvalidateState() throws {
+        func decode(_ extra: String) throws -> PhoneState {
+            try JSONDecoder().decode(PhoneState.self, from: Data((#"{"v":1,"name":"X","zoom":2,"# + extra + "}").utf8))
+        }
+        var s = try decode(#""hasFocusPos":"si","focusPos":"lejos""#)
+        XCTAssertEqual(s.name, "X")
+        XCTAssertEqual(s.zoom, 2)
+        XCTAssertFalse(s.hasFocusPos)
+        XCTAssertEqual(s.focusPos, 0)
+        s = try decode(#""hasFocusPos":true,"focusPos":null"#)
+        XCTAssertTrue(s.hasFocusPos)
+        XCTAssertEqual(s.focusPos, 0)
+        // Fuera de rango se recorta al leer.
+        s = try decode(#""hasFocusPos":true,"focusPos":7"#)
+        XCTAssertEqual(s.focusPos, 1)
+        s = try decode(#""hasFocusPos":true,"focusPos":-0.5"#)
+        XCTAssertEqual(s.focusPos, 0)
+        // Solo una de las dos claves.
+        s = try decode(#""focusPos":0.5"#)
+        XCTAssertFalse(s.hasFocusPos)
+        XCTAssertEqual(s.focusPos, 0.5)
+    }
+
+    func testFocusPosCommandRoundTrip() {
+        for v in [0, 0.01, 0.25, 0.42, 0.5, 0.99, 1] {
+            let c = PhoneCommand.focusPos(v)
+            let line = c.line()
+            XCTAssertEqual(line.last, 0x0A)
+            XCTAssertLessThanOrEqual(line.count, PhoneCommand.maxLineBytes)
+            XCTAssertEqual(line.filter { $0 == 0x0A }.count, 1)
+            guard case .focusPos(let back)? = PhoneCommand.parse(line) else {
+                XCTFail("no se pudo leer focusPos \(v)")
+                continue
+            }
+            XCTAssertEqual(back, v, accuracy: 1e-9)
+            XCTAssertNotNil(PhoneCommand.parse(line.dropLast()))
+        }
+        XCTAssertEqual(PhoneCommand.parse(PhoneCommand.focusPos(0.5).line()), .focusPos(0.5))
+        XCTAssertEqual(String(decoding: PhoneCommand.focusPos(0.5).line(), as: UTF8.self),
+                       "{\"cmd\":\"focusPos\",\"value\":0.5}\n")
+        XCTAssertNotEqual(PhoneCommand.focusPos(0.25), PhoneCommand.focusPos(0.5))
+        XCTAssertNotEqual(PhoneCommand.focusPos(1), PhoneCommand.zoom(1))
+        // Al escribir tambien se recorta, y un valor no finito nunca sale como JSON invalido.
+        XCTAssertEqual(PhoneCommand.parse(PhoneCommand.focusPos(3).line()), .focusPos(1))
+        XCTAssertEqual(PhoneCommand.parse(PhoneCommand.focusPos(-2).line()), .focusPos(0))
+        XCTAssertEqual(PhoneCommand.parse(PhoneCommand.focusPos(.nan).line()), .focusPos(0))
+        XCTAssertEqual(PhoneCommand.parse(PhoneCommand.focusPos(.infinity).line()), .focusPos(0))
+    }
+
+    func testFocusPosCommandParsing() {
+        func p(_ s: String) -> PhoneCommand? { PhoneCommand.parse(Data(s.utf8)) }
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":0.5}"#), .focusPos(0.5))
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":0}"#), .focusPos(0))
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":1}"#), .focusPos(1))
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":1.0}"#), .focusPos(1))
+        XCTAssertEqual(p(#" { "value" : 0.25 , "cmd" : "focusPos" , "extra" : true } "# + "\r\n"), .focusPos(0.25))
+        // Fuera de rango: se recorta a 0..1.
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":1.5}"#), .focusPos(1))
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":250}"#), .focusPos(1))
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":-0.25}"#), .focusPos(0))
+        XCTAssertEqual(p(#"{"cmd":"focusPos","value":-3}"#), .focusPos(0))
+
+        // No numericos o no finitos: se ignoran.
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":"0.5"}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":true}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":false}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":null}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":[0.5]}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":{"pos":0.5}}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":NaN}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos","value":Infinity}"#))
+        XCTAssertNil(p(#"{"cmd":"focusPos"}"#))
+        XCTAssertNil(p(#"{"cmd":"focuspos","value":0.5}"#))
+
+        // Los comandos anteriores no cambian.
+        XCTAssertEqual(p(#"{"cmd":"focus","value":"auto"}"#), .focus("auto"))
+        XCTAssertEqual(p(#"{"cmd":"focus","value":"manual"}"#), .focus("manual"))
+        XCTAssertEqual(p(#"{"cmd":"zoom","value":2}"#), .zoom(2))
     }
 }

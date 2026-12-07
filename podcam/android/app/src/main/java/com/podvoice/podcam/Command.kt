@@ -12,6 +12,8 @@ sealed class Command {
     data class Pause(val on: Boolean) : Command()
     data class Focus(val auto: Boolean) : Command()
     data class Lock(val on: Boolean) : Command()
+    /** Pasa a enfoque manual y mueve el lente: 0 = cerca, 1 = lejos (infinito). Siempre entre 0 y 1. */
+    data class FocusPos(val pos: Double) : Command()
     /** Resolucion y fps exactos; solo se aplica si la camara actual ofrece esa combinacion. */
     data class Resolution(val width: Int, val height: Int, val fps: Int) : Command()
     /** [quality] es VideoModes.Q_SAVER, Q_NORMAL o Q_MAX. */
@@ -32,6 +34,7 @@ sealed class Command {
                 "pause" -> (v as? Boolean)?.let { Pause(it) }
                 "focus" -> when (v) { "auto" -> Focus(true); "manual" -> Focus(false); else -> null }
                 "lock" -> (v as? Boolean)?.let { Lock(it) }
+                "focusPos" -> (v as? Double)?.let { FocusMath.clamp(it) }?.let { FocusPos(it) }
                 "resolution" -> (v as? String)?.let { RESOLUTION.matchEntire(it) }?.let { r ->
                     Resolution(r.groupValues[1].toInt(), r.groupValues[2].toInt(), r.groupValues[3].toInt())
                 }

@@ -29,6 +29,10 @@ data class DeviceState(
     val resolutions: List<VideoMode> = listOf(VideoMode(1280, 720)),
     /** "low", "normal" o "high". */
     val quality: String = "normal",
+    /** La camara actual permite fijar la posicion del lente. */
+    val hasFocusPos: Boolean = false,
+    /** 0 = lo mas cerca, 1 = lo mas lejos (infinito). */
+    val focusPos: Double = 1.0,
 ) {
     /** Todas las claves presentes y siempre en el mismo orden. */
     fun toJson(): String = buildString {
@@ -60,6 +64,8 @@ data class DeviceState(
         }
         append("]")
         append(",\"quality\":").append(str(quality))
+        append(",\"hasFocusPos\":").append(hasFocusPos)
+        append(",\"focusPos\":").append(num(focusPos.coerceIn(0.0, 1.0)))
         append("}")
     }
 

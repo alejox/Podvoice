@@ -44,6 +44,10 @@ public struct PhoneState: Codable, Equatable {
     public var resolutions: [PhoneResolution]
     /// "low" (Ahorro), "normal" o "high" (Maxima); "" si la app es antigua y no lo informa.
     public var quality: String
+    /// La camara actual permite fijar la posicion del lente (false si la app es antigua).
+    public var hasFocusPos: Bool
+    /// Posicion del lente: 0 = lo mas cerca, 1 = lo mas lejos; redondeada a 2 decimales.
+    public var focusPos: Double
 
     /// Maximo de entradas de `resolutions` que se publican.
     public static let maxResolutions = 12
@@ -54,7 +58,8 @@ public struct PhoneState: Codable, Equatable {
                 torch: Bool = false, hasTorch: Bool = false, mic: Bool = true, paused: Bool = false,
                 focus: String = "auto", lock: Bool = false,
                 width: Int = 0, height: Int = 0, fps: Int = 30, mbps: Int = 0,
-                resolutions: [PhoneResolution] = [], quality: String = "normal") {
+                resolutions: [PhoneResolution] = [], quality: String = "normal",
+                hasFocusPos: Bool = false, focusPos: Double = 0) {
         self.v = v; self.name = name; self.platform = platform; self.battery = battery
         self.camera = camera; self.cameras = cameras
         self.zoom = zoom; self.minZoom = minZoom; self.maxZoom = maxZoom; self.zooms = zooms
@@ -62,6 +67,7 @@ public struct PhoneState: Codable, Equatable {
         self.focus = focus; self.lock = lock
         self.width = width; self.height = height; self.fps = fps; self.mbps = mbps
         self.resolutions = resolutions; self.quality = quality
+        self.hasFocusPos = hasFocusPos; self.focusPos = focusPos
     }
 
     /// Tolerante: si falta una clave (app mas antigua o mas nueva) se usa el valor por defecto.
@@ -90,6 +96,10 @@ public struct PhoneState: Codable, Equatable {
         // Claves de la ampliacion 2: si faltan o vienen mal formadas no invalidan el resto del estado.
         resolutions = (try? c.decodeIfPresent([PhoneResolution].self, forKey: .resolutions)) ?? []
         quality = (try? c.decodeIfPresent(String.self, forKey: .quality)) ?? ""
+        // Claves de la ampliacion 3: igual de tolerantes.
+        hasFocusPos = (try? c.decodeIfPresent(Bool.self, forKey: .hasFocusPos)) ?? false
+        let pos = (try? c.decodeIfPresent(Double.self, forKey: .focusPos)) ?? 0
+        focusPos = pos.isFinite ? min(max(pos, 0), 1) : 0
     }
 }
 
@@ -106,6 +116,8 @@ public enum PhoneCommand: Equatable {
     case resolution(width: Int, height: Int, fps: Int)
     /// "low", "normal" o "high".
     case quality(String)
+    /// Posicion del enfoque manual: 0 = lo mas cerca, 1 = lo mas lejos. Pasa el enfoque a manual.
+    case focusPos(Double)
 
     /// Valores validos de `quality`.
     public static let qualities = ["low", "normal", "high"]
@@ -127,6 +139,7 @@ public enum PhoneCommand: Equatable {
         case .lock(let b): name = "lock"; value = b
         case .resolution(let w, let h, let f): name = "resolution"; value = "\(w)x\(h)@\(f)"
         case .quality(let s): name = "quality"; value = s
+        case .focusPos(let p): name = "focusPos"; value = p.isFinite ? min(max(p, 0), 1) : 0.0
         }
         let obj: [String: Any] = ["cmd": name, "value": value]
         var out = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data()
@@ -154,6 +167,11 @@ public enum PhoneCommand: Equatable {
         case "quality":
             guard let s = value as? String, qualities.contains(s) else { return nil }
             return .quality(s)
+        case "focusPos":
+            // Numero finito; fuera de 0..1 se recorta.
+            guard !isBool(value), let n = value as? NSNumber else { return nil }
+            let p = n.doubleValue
+            return p.isFinite ? .focusPos(min(max(p, 0), 1)) : nil
         default: return nil
         }
     }

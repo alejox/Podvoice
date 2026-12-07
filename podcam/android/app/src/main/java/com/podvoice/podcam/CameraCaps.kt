@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -26,6 +27,8 @@ object CameraCaps {
         val hasTorch: Boolean = false,
         val afContinuous: Boolean = false,
         val afAuto: Boolean = false,
+        val focusPos: Boolean = false,       // enfoque manual por posicion (AF_MODE_OFF + LENS_FOCUS_DISTANCE)
+        val minFocusDistance: Float = 0f,    // dioptrias de lo mas cerca que enfoca; 0 = foco fijo
         val aeLock: Boolean = false,
         val awbLock: Boolean = false,
         val fpsRanges: List<Range<Int>> = emptyList(),
@@ -78,6 +81,10 @@ object CameraCaps {
             c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)?.let { minZoom = it.lower; maxZoom = it.upper; ratio = true }
         }
         val af = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: IntArray(0)
+        val minFocus = (c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f).let { if (it.isFinite() && it > 0f) it else 0f }
+        val manualSensor = (c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0))
+            .contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+        val lensKey = try { c.availableCaptureRequestKeys.contains(CaptureRequest.LENS_FOCUS_DISTANCE) } catch (_: Exception) { false }
         Controls(
             minZoom = minOf(minZoom, 1f),
             maxZoom = maxOf(maxZoom, 1f),
@@ -86,6 +93,8 @@ object CameraCaps {
             hasTorch = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
             afContinuous = CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO in af,
             afAuto = CameraMetadata.CONTROL_AF_MODE_AUTO in af,
+            focusPos = minFocus > 0f && CameraMetadata.CONTROL_AF_MODE_OFF in af && (manualSensor || lensKey),
+            minFocusDistance = minFocus,
             aeLock = c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true,
             awbLock = c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true,
             fpsRanges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty(),

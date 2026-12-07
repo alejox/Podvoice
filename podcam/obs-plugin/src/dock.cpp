@@ -125,6 +125,7 @@ PodcamDock::PodcamDock(QWidget *parent) : QWidget(parent)
 		podcam::sendCommand("{\"cmd\":\"focusPos\",\"value\":" + number.toStdString() + "}");
 	});
 	connect(focusPos_, &QSlider::valueChanged, this, [this] {
+		focusTouched_.start();
 		if (!focusSend_->isActive())
 			focusSend_->start();
 	});
@@ -652,7 +653,8 @@ void PodcamDock::refresh()
 	focusAuto_->setChecked(!manual);
 	focusManual_->setChecked(manual);
 	focusPosRow_->setVisible(st.value(QStringLiteral("hasFocusPos")).toBool());
-	if (!focusPos_->isSliderDown() && !focusSend_->isActive()) {
+	if (!focusPos_->isSliderDown() && !focusSend_->isActive() &&
+	    (!focusTouched_.isValid() || focusTouched_.elapsed() > 800)) {
 		// sigue al lente (tambien en automatico) sin reenviar el valor como comando
 		const QSignalBlocker block(focusPos_);
 		focusPos_->setValue(static_cast<int>(std::lround(st.value(QStringLiteral("focusPos")).toDouble() * 100)));

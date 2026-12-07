@@ -9,6 +9,8 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaCodec
@@ -87,6 +89,15 @@ class Streamer(private val ctx: Context) {
     private var zoom = 1f
     private var torch = false
     private var focusAuto = true
+    /** En manual: posicion pedida (0 cerca .. 1 lejos); null = fijado sin posicion (modo AUTO sin disparar). */
+    private var manualPos: Double? = null
+    /** Ultima posicion real del lente leida de la camara abierta; null si no la informa. */
+    private var lensPos: Double? = null
+    /** Posicion que viaja en el estado (2 decimales): la real si se conoce; si no, la ultima pedida. */
+    private var shownPos = 1.0
+    private var focusReportAt = 0L
+    /** Numero de la ultima peticion repetitiva: los resultados de peticiones anteriores no cuentan. */
+    private var requestSeq = 0
     private var lock = false
     @Volatile private var micEnabled = true
     @Volatile private var paused = false
@@ -163,7 +174,23 @@ class Streamer(private val ctx: Context) {
                     paused = c.on
                     if (!c.on) requestKeyFrame()
                 }
-                is Command.Focus -> { focusAuto = c.auto; applyControls() }
+                is Command.Focus -> {
+                    if (c.auto) manualPos = null
+                    // Manual: se fija donde esta ahora (si ya habia una posicion pedida, se conserva).
+                    else if ((focusAuto || manualPos == null) && caps.focusPos) manualPos = lensPos
+                    focusAuto = c.auto
+                    applyControls()
+                }
+                is Command.FocusPos -> {
+                    resolve() // por si aun no se leyo lo que admite esta camara
+                    val p = FocusMath.clamp(c.pos)
+                    if (caps.focusPos && p != null) {
+                        focusAuto = false
+                        manualPos = p
+                        shownPos = FocusMath.round2(p)
+                        applyControls()
+                    }
+                }
                 is Command.Lock -> { lock = c.on; applyControls() }
                 is Command.Resolution -> {
                     resolve() // por si aun no se leyeron las opciones de esta camara
@@ -239,6 +266,8 @@ class Streamer(private val ctx: Context) {
             width = mode.width, height = mode.height, fps = fps, mbps = mbps,
             resolutions = modes,
             quality = VideoModes.qualityName(settings.quality),
+            hasFocusPos = caps.focusPos,
+            focusPos = shownPos,
         )
         if (st == state) return
         state = st
@@ -258,6 +287,10 @@ class Streamer(private val ctx: Context) {
             cameras = CameraCaps.facings(mgr).ifEmpty { listOf(if (actualBack) "back" else "front") }
             modes = CameraCaps.modes(ctx, settings.facingBack)
             zoom = 1f; torch = false // otra camara: vuelve a 1x y sin linterna
+            // El modo de enfoque se conserva; la posicion solo si esta camara deja fijarla.
+            lensPos = null
+            if (!caps.focusPos) manualPos = null
+            manualPos?.let { shownPos = FocusMath.round2(it) }
         }
         mode = VideoModes.pick(modes, settings.height)
         fps = if (settings.fps >= 60 && mode.fps60) 60 else 30
@@ -353,6 +386,22 @@ class Streamer(private val ctx: Context) {
             ?: all.filter { it.upper >= 30 }.minByOrNull { it.upper }
     }
 
+    /** Sigue la posicion real del lente (tambien en automatico) para reflejarla en el estado. */
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            if (s !== session || request.tag != requestSeq || !caps.focusPos) return
+            val d = result.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: return
+            val pos = FocusMath.position(d, caps.minFocusDistance) ?: return
+            lensPos = pos
+            val now = SystemClock.elapsedRealtime()
+            if (FocusMath.shouldReport(shownPos, pos, now - focusReportAt)) {
+                focusReportAt = now
+                shownPos = FocusMath.round2(pos)
+                publishState()
+            }
+        }
+    }
+
     /** Reenvia la peticion repetitiva con el zoom, linterna, enfoque y bloqueo actuales. */
     private fun applyControls() {
         val cam = camera ?: return
@@ -360,8 +409,13 @@ class Streamer(private val ctx: Context) {
         try {
             val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
             sessionTargets.forEach { req.addTarget(it) }
+            val mp = manualPos
             if (focusAuto && caps.afContinuous) {
                 req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            } else if (!focusAuto && mp != null && caps.focusPos) {
+                // Enfoque manual por posicion: sin autofoco y el lente a la distancia pedida (dioptrias).
+                req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                req.set(CaptureRequest.LENS_FOCUS_DISTANCE, FocusMath.diopters(mp, caps.minFocusDistance))
             } else if (!focusAuto && caps.afAuto) {
                 // Modo AUTO sin disparar el enfoque: la lente se queda donde esta.
                 req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
@@ -382,7 +436,8 @@ class Streamer(private val ctx: Context) {
             }
             if (caps.aeLock) req.set(CaptureRequest.CONTROL_AE_LOCK, lock)
             if (caps.awbLock) req.set(CaptureRequest.CONTROL_AWB_LOCK, lock)
-            s.setRepeatingRequest(req.build(), null, camHandler)
+            req.setTag(++requestSeq)
+            s.setRepeatingRequest(req.build(), captureCallback, camHandler)
         } catch (e: Exception) { Log.e(TAG, "repeat", e) }
     }
 
@@ -435,6 +490,8 @@ class Streamer(private val ctx: Context) {
         try { session?.close() } catch (_: Exception) {}
         session = null
         sessionTargets = emptyList()
+        requestSeq++ // los resultados que queden en camino ya no cuentan
+        lensPos = null
         try { camera?.close() } catch (_: Exception) {}
         camera = null
         val enc = encoder; encoder = null

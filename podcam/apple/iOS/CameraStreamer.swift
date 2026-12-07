@@ -89,6 +89,11 @@ final class CameraStreamer: NSObject, ObservableObject,
     @Published private(set) var paused = false
     @Published private(set) var focusManual = false
     @Published private(set) var exposureLocked = false
+    /// La camara actual admite fijar la posicion del lente.
+    @Published private(set) var hasFocusPos = false
+    /// Posicion del lente (0 = cerca, 1 = lejos), a 2 decimales. Sin @Published a proposito: cambia
+    /// varias veces por segundo mientras el autofoco se mueve y ninguna vista la muestra.
+    private(set) var focusPos = 0.0
     @Published private(set) var battery = -1
     /// Enchufado (cargando o lleno): lo mas parecido a "cable conectado" que ofrece iOS.
     @Published private(set) var charging = false
@@ -132,6 +137,8 @@ final class CameraStreamer: NSObject, ObservableObject,
         let zoomFactor: CGFloat
         let torch: Bool
         let focusManual: Bool
+        /// Posicion pedida para el enfoque manual (nil = fijarlo donde este).
+        let lens: Float?
         let locked: Bool
         let bitrate: Int
         let encode: Bool
@@ -152,6 +159,14 @@ final class CameraStreamer: NSObject, ObservableObject,
     private var wantFps = 30
     private var prepared = false
     private var cameraAllowed = false
+    /// Ultima posicion pedida con `focusPos` mientras el enfoque siga en manual (nil = fijado donde estaba).
+    private var wantLens: Double?
+    /// Hasta este instante (reloj de systemUptime) el estado informa la posicion pedida y no la leida:
+    /// el lente tarda unas decimas en llegar y el deslizador del computador no debe ir hacia atras.
+    private var focusHoldUntil = 0.0
+    /// Hay un cambio de focusPos guardado que aun no se envio por el limite de 4 por segundo.
+    private var focusUnsent = false
+    private var focusTimer: Timer?
 
     // Solo en sessionQueue.
     private var videoInput: AVCaptureDeviceInput?
@@ -163,6 +178,12 @@ final class CameraStreamer: NSObject, ObservableObject,
     private var live = false
     private var videoPaused = false
     private var snapshot = PhoneState()
+    /// Ultimo estado enviado de inmediato (sirve para limitar los reenvios por focusPos) y cuando.
+    private var sent = PhoneState()
+    private var focusSentAt = 0.0
+    /// Posicion de lente pendiente de aplicar y si ya hay un trabajo encolado para aplicarla.
+    private var pendingLens: Float?
+    private var lensJobQueued = false
     private var target = EncoderTarget()
     // Solo en videoQueue: con que se creo el codificador actual.
     private var encSerial = -1
@@ -229,7 +250,14 @@ final class CameraStreamer: NSObject, ObservableObject,
         loadLenses()
         refreshLens()
         publishState()
+
+        // Lee la posicion real del lente 10 veces por segundo; publishState limita los reenvios.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in self?.focusTick() }
+        RunLoop.main.add(timer, forMode: .common)
+        focusTimer = timer
     }
+
+    deinit { focusTimer?.invalidate() }
 
     // MARK: - Ciclo de vida
 
@@ -331,6 +359,7 @@ final class CameraStreamer: NSObject, ObservableObject,
             UserDefaults.standard.set(name == "back", forKey: "back")
             // Lente nuevo: vuelve a 1x y a los automaticos.
             zoom = 1; torch = false; focusManual = false; exposureLocked = false
+            wantLens = nil; focusHoldUntil = 0
             refreshLens()
             pushConfig()
         case .zoom(let value):
@@ -354,8 +383,19 @@ final class CameraStreamer: NSObject, ObservableObject,
         case .focus(let mode):
             guard mode == "auto" || mode == "manual" else { break }
             focusManual = mode == "manual"
+            // "auto" olvida la posicion pedida; "manual" fija el lente donde este (o lo deja donde ya se pidio).
+            if !focusManual { wantLens = nil; focusHoldUntil = 0 }
             let manual = focusManual
-            onDevice { Self.setFocus($0, manual: manual) }
+            let lens = wantLens.map { Float($0) }
+            onDevice { Self.setFocus($0, manual: manual, lens: lens) }
+        case .focusPos(let value):
+            guard hasFocusPos, value.isFinite else { break }
+            let pos = Swift.min(Swift.max(value, 0), 1)
+            focusManual = true
+            wantLens = pos
+            focusPos = Self.tidy(pos)
+            focusHoldUntil = ProcessInfo.processInfo.systemUptime + 0.5
+            moveLens(Float(pos))
         case .lock(let on):
             exposureLocked = on
             onDevice { Self.setLock($0, on) }
@@ -513,6 +553,9 @@ final class CameraStreamer: NSObject, ObservableObject,
         }
         hasTorch = lens.device.hasTorch
         if !hasTorch { torch = false }
+        hasFocusPos = lens.device.isLockingFocusWithCustomLensPositionSupported
+        if !hasFocusPos { wantLens = nil; focusHoldUntil = 0 }
+        if focusHoldUntil == 0 { focusPos = Self.lensPosition(lens.device) }
 
         let wide = lens.wideFactor
         let active = format ?? lens.device.activeFormat
@@ -540,7 +583,29 @@ final class CameraStreamer: NSObject, ObservableObject,
         return (snapshot, videoPaused, live)
     }
 
+    /// Posicion real del lente tal como la informa AVFoundation, recortada a 0..1 y a 2 decimales.
+    private static func lensPosition(_ d: AVCaptureDevice) -> Double {
+        let raw = Double(d.lensPosition)
+        return raw.isFinite ? tidy(Swift.min(Swift.max(raw, 0), 1)) : 0
+    }
+
+    /// Sigue al lente (tambien en automatico) y da salida a un focusPos retenido por el limite de envios.
+    private func focusTick() {
+        guard cameraAllowed, let device = lenses[camera]?.device else { return }
+        if ProcessInfo.processInfo.systemUptime >= focusHoldUntil {
+            let pos = Self.lensPosition(device)
+            if pos != focusPos {
+                focusPos = pos
+                publishState()
+                return
+            }
+        }
+        if focusUnsent { publishState() }
+    }
+
     /// Guarda el estado actual y, si cambio y se esta transmitiendo, lo envia de inmediato.
+    /// Excepcion (ampliacion 3): si lo unico que cambio es `focusPos`, se reenvia como mucho 4 veces por
+    /// segundo y solo si vario 0.01 o mas; el valor retenido sale en un focusTick posterior o con el keyframe.
     private func publishState() {
         let state = PhoneState(v: 1, name: UIDevice.current.name, platform: "ios", battery: battery,
                                camera: camera, cameras: cameras,
@@ -549,11 +614,23 @@ final class CameraStreamer: NSObject, ObservableObject,
                                focus: focusManual ? "manual" : "auto", lock: exposureLocked,
                                width: option?.width ?? 0, height: option?.height ?? 0, fps: fps, mbps: mbps,
                                resolutions: options.map { PhoneResolution(w: $0.width, h: $0.height, fps: $0.fpsChoices) },
-                               quality: quality.wire)
+                               quality: quality.wire,
+                               hasFocusPos: hasFocusPos, focusPos: focusPos)
+        let now = ProcessInfo.processInfo.systemUptime
         flagLock.lock()
-        let changed = state != snapshot
         snapshot = state
+        var rest = state
+        rest.focusPos = sent.focusPos
+        let otherChanged = rest != sent
+        // Los valores van a 2 decimales: 0.0099 evita que el redondeo binario descarte un paso de 0.01.
+        let moved = abs(state.focusPos - sent.focusPos) >= 0.0099
+        let changed = otherChanged || (moved && now - focusSentAt >= 0.25)
+        if changed {
+            if moved { focusSentAt = now }
+            sent = state
+        }
         flagLock.unlock()
+        focusUnsent = moved && !changed
         guard changed, isStreaming else { return }
         outLock.lock(); defer { outLock.unlock() }
         server.send(mux.statePackets(state), keyFrame: false)
@@ -564,7 +641,8 @@ final class CameraStreamer: NSObject, ObservableObject,
     private func pushConfig() {
         guard cameraAllowed, let lens = lenses[camera] else { return }
         let cfg = Config(device: lens.device, format: format, fps: fps, zoomFactor: deviceZoom,
-                         torch: torch, focusManual: focusManual, locked: exposureLocked,
+                         torch: torch, focusManual: focusManual,
+                         lens: focusManual ? wantLens.map { Float($0) } : nil, locked: exposureLocked,
                          bitrate: Swift.max(mbps, 2) * 1_000_000, encode: isStreaming)
         sessionQueue.async { self.configureSession(cfg) }
     }
@@ -573,6 +651,28 @@ final class CameraStreamer: NSObject, ObservableObject,
         sessionQueue.async {
             guard let device = self.videoInput?.device, (try? device.lockForConfiguration()) != nil else { return }
             body(device)
+            device.unlockForConfiguration()
+        }
+    }
+
+    /// Mueve el lente sin tocar la sesion ni el codificador. Al arrastrar el deslizador llegan ~20 comandos
+    /// por segundo: solo hay un trabajo encolado a la vez y aplica la ultima posicion pedida.
+    private func moveLens(_ position: Float) {
+        flagLock.lock()
+        pendingLens = position
+        let schedule = !lensJobQueued
+        lensJobQueued = true
+        flagLock.unlock()
+        guard schedule else { return }
+        sessionQueue.async {
+            self.flagLock.lock()
+            let value = self.pendingLens
+            self.pendingLens = nil
+            self.lensJobQueued = false
+            self.flagLock.unlock()
+            guard let value, let device = self.videoInput?.device,
+                  (try? device.lockForConfiguration()) != nil else { return }
+            Self.setFocus(device, manual: true, lens: value)
             device.unlockForConfiguration()
         }
     }
@@ -591,7 +691,15 @@ final class CameraStreamer: NSObject, ObservableObject,
         if d.isTorchModeSupported(mode), d.torchMode != mode { d.torchMode = mode }
     }
 
-    private static func setFocus(_ d: AVCaptureDevice, manual: Bool) {
+    /// `lens` sigue el sentido del protocolo, que es el mismo de AVCaptureDevice.lensPosition:
+    /// 0.0 = la distancia mas corta a la que enfoca el lente (cerca), 1.0 = la mas larga (lejos).
+    /// No hay que invertirlo. Con `lens` nil el modo manual fija el enfoque donde este.
+    private static func setFocus(_ d: AVCaptureDevice, manual: Bool, lens: Float? = nil) {
+        if manual, let lens, lens.isFinite, d.isLockingFocusWithCustomLensPositionSupported {
+            // Fuera de 0...1 lanza una excepcion de Objective-C: se recorta siempre.
+            d.setFocusModeLocked(lensPosition: Swift.min(Swift.max(lens, 0), 1), completionHandler: nil)
+            return
+        }
         let mode: AVCaptureDevice.FocusMode = manual ? .locked : .continuousAutoFocus
         if d.isFocusModeSupported(mode) { d.focusMode = mode }
     }
@@ -651,7 +759,7 @@ final class CameraStreamer: NSObject, ObservableObject,
                 device.activeVideoMaxFrameDuration = d
             }
             Self.setZoom(device, cfg.zoomFactor)
-            Self.setFocus(device, manual: cfg.focusManual)
+            Self.setFocus(device, manual: cfg.focusManual, lens: cfg.lens)
             Self.setLock(device, cfg.locked)
             Self.setTorch(device, cfg.torch)
             device.unlockForConfiguration()

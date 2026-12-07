@@ -45,8 +45,12 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Native.pc_init();
+        // Comandos que llegan del dock de OBS: van al celular por la misma conexion.
+        _relay.CommandReceived += line => Dispatcher.BeginInvoke(() => Send(line));
         _relay.Start();
         ObsUrl.Text = TsRelay.Url;
+        ObsPlugin.UpdateIfOutdated(_updater.CurrentVersion);
+        RefreshObsPlugin(null);
         VersionLabel.Text = $"PODCAM {_updater.CurrentVersion}";
         _updater.Changed += () => Dispatcher.BeginInvoke(() =>
         {
@@ -183,6 +187,24 @@ public partial class MainWindow : Window
         UpdateStatus.Text = _updater.Status ?? "Podcam está al día.";
         UpdateButton.Visibility = _updater.ReadyVersion != null ? Visibility.Visible : Visibility.Collapsed;
         VersionStatus.Text = $"Podcam {_updater.CurrentVersion} · {_updater.Status ?? "al día"}";
+    }
+
+    void InstallObsPlugin_Click(object sender, RoutedEventArgs e) =>
+        RefreshObsPlugin(ObsPlugin.Install(_updater.CurrentVersion));
+
+    void RemoveObsPlugin_Click(object sender, RoutedEventArgs e) => RefreshObsPlugin(ObsPlugin.Remove());
+
+    /// <summary>Actualiza el texto y los botones del plugin; `message` es el resultado de la ultima accion.</summary>
+    void RefreshObsPlugin(string? message)
+    {
+        bool installed = ObsPlugin.Installed;
+        ObsPluginButton.IsEnabled = ObsPlugin.Available;
+        ObsPluginButton.Content = installed ? "Reinstalar plugin" : "Instalar plugin de OBS";
+        ObsPluginRemove.Visibility = installed ? Visibility.Visible : Visibility.Collapsed;
+        ObsPluginStatus.Text = message
+            ?? (!ObsPlugin.Available ? "Esta copia de Podcam no incluye el plugin."
+                : installed ? "Instalado. En OBS: Fuentes → + → Podcam. El dock está en el menú Docks → Podcam."
+                : "Agrega a OBS la fuente «Podcam» y un dock para controlar la cámara.");
     }
 
     void CopyObsUrl_Click(object sender, RoutedEventArgs e)
@@ -806,4 +828,71 @@ static class Settings
     static string FileFor(string key) => Path.Combine(Dir, key + ".txt");
     public static string? Get(string key) { try { return File.ReadAllText(FileFor(key)); } catch { return null; } }
     public static void Set(string key, string value) { try { Directory.CreateDirectory(Dir); File.WriteAllText(FileFor(key), value); } catch { } }
+}
+
+/// <summary>Instala en OBS el plugin que viene junto a la app: fuente "Podcam" y dock de control de la camara.</summary>
+static class ObsPlugin
+{
+    const string Name = "podcam-obs";
+    static string Bundled => Path.Combine(AppContext.BaseDirectory, "obs-plugin", Name);
+    static string Target => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "obs-studio", "plugins", Name);
+    static string VersionFile => Path.Combine(Target, "version.txt");
+
+    public static bool Available => Directory.Exists(Bundled);
+    public static bool Installed => Directory.Exists(Target);
+
+    /// <summary>Copia el plugin a la carpeta de plugins de OBS. Devuelve el mensaje para el usuario.</summary>
+    public static string Install(string version)
+    {
+        if (!Available) return "Esta copia de Podcam no incluye el plugin.";
+        try
+        {
+            CopyDirectory(Bundled, Target);
+            File.WriteAllText(VersionFile, version);
+            return System.Diagnostics.Process.GetProcessesByName("obs64").Length > 0
+                ? "Instalado. Cierra y vuelve a abrir OBS para que aparezca la fuente «Podcam»."
+                : "Instalado. En OBS: Fuentes → + → Podcam. El dock está en el menú Docks → Podcam.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return System.Diagnostics.Process.GetProcessesByName("obs64").Length > 0
+                ? "No se pudo instalar: cierra OBS e inténtalo de nuevo."
+                : $"No se pudo instalar el plugin: {e.Message}";
+        }
+    }
+
+    public static string Remove()
+    {
+        try
+        {
+            if (Directory.Exists(Target)) Directory.Delete(Target, true);
+            return "Plugin quitado. Reinicia OBS si estaba abierto.";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return "No se pudo quitar: cierra OBS e inténtalo de nuevo.";
+        }
+    }
+
+    /// <summary>Tras actualizar Podcam, el plugin ya instalado se actualiza solo (si OBS no lo tiene abierto).</summary>
+    public static void UpdateIfOutdated(string version)
+    {
+        try
+        {
+            if (!Available || !Installed) return;
+            if (File.Exists(VersionFile) && File.ReadAllText(VersionFile).Trim() == version) return;
+            Install(version);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    static void CopyDirectory(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var file in Directory.GetFiles(from))
+            File.Copy(file, Path.Combine(to, Path.GetFileName(file)), true);
+        foreach (var dir in Directory.GetDirectories(from))
+            CopyDirectory(dir, Path.Combine(to, Path.GetFileName(dir)));
+    }
 }

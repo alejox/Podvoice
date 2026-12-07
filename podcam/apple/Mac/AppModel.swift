@@ -94,6 +94,10 @@ final class AppModel: ObservableObject {
         pipeline.update(settings: settings)
         loadSavedBackground()
         discovery.start()
+        // Comandos que llegan del dock de OBS: van al celular por la misma conexion.
+        relay.onCommand = { [weak self] line in
+            DispatchQueue.main.async { self?.forward(line) }
+        }
         relay.start()
         updater.isBusy = { [weak self] in self?.connectedTo != nil }
         updater.start()
@@ -194,6 +198,13 @@ final class AppModel: ObservableObject {
     func send(_ command: PhoneCommand) {
         guard phone != nil, let stream else { return }
         stream.send(command.line())
+    }
+
+    private func forward(_ line: Data) {
+        guard phone != nil, let stream else { return }
+        var data = line
+        data.append(0x0A)
+        stream.send(data)
     }
 
     // MARK: - Imagen de fondo

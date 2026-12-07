@@ -57,12 +57,29 @@ private struct VirtualCameraSection: View {
 
 private struct RelaySection: View {
     @EnvironmentObject var relay: TSRelay
+    @ObservedObject private var plugin = OBSPlugin.shared
     @State private var copied = false
 
     var body: some View {
         PanelSection {
-            SectionTitle("OBS Y OTROS PROGRAMAS")
-            Text("Video original, sin recomprimir y sin los ajustes de imagen. En OBS: Fuente multimedia, sin Archivo local, formato mpegts.")
+            SectionTitle("OBS")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Plugin de OBS")
+                Text(plugin.status)
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button(plugin.installed ? "Reinstalar plugin" : "Instalar plugin de OBS") { plugin.install() }
+                    .buttonStyle(PodButtonStyle(height: 30, horizontalPadding: 12, fontSize: 12))
+                    .disabled(!plugin.available)
+                if plugin.installed {
+                    Button("Quitar") { plugin.uninstall() }
+                        .buttonStyle(PodButtonStyle(height: 30, horizontalPadding: 12, fontSize: 12, quiet: true))
+                }
+            }
+            Text("OBS recibe el video original del celular, sin los ajustes de imagen. Sin plugin: Fuente multimedia, sin Archivo local, formato mpegts, con esta dirección.")
                 .font(.system(size: 12))
                 .foregroundColor(Theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)

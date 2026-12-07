@@ -10,7 +10,78 @@ env:
   VERSION: 0.1.${{ github.run_number }}
 
 jobs:
+  obs-plugin:
+    # Plugin de OBS (fuente "Podcam" + dock). Se compila con la plantilla oficial obs-plugintemplate,
+    # que descarga OBS, sus dependencias (FFmpeg) y Qt.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+      - uses: actions/checkout@v4
+        with:
+          repository: obsproject/obs-plugintemplate
+          ref: 3e7d7ac3b5342cd7d9b88890b9c70b472d1520fc
+          path: plugin
+      - name: Preparar fuentes
+        shell: bash
+        run: |
+          cd plugin
+          rm -rf src data
+          cp -R ../repo/podcam/obs-plugin/src src
+          cp -R ../repo/podcam/obs-plugin/data data
+          cp ../repo/podcam/obs-plugin/ci/CMakeLists.txt CMakeLists.txt
+          python3 ../repo/podcam/obs-plugin/ci/buildspec.py buildspec.json "$VERSION"
+      - uses: actions/cache@v4
+        with:
+          path: plugin/.deps
+          key: obs-deps-${{ runner.os }}-3e7d7ac
+      - name: Compilar (macOS)
+        if: runner.os == 'macOS'
+        shell: zsh --no-rcs --errexit --pipefail {0}
+        working-directory: plugin
+        run: |
+          if [[ -d /Applications/Xcode_16.1.0.app ]] sudo xcode-select --switch /Applications/Xcode_16.1.0.app/Contents/Developer
+          .github/scripts/build-macos --config RelWithDebInfo
+          P=release/RelWithDebInfo/podcam-obs.plugin
+          codesign --force -s - $P
+          lipo -archs $P/Contents/MacOS/podcam-obs
+          otool -L $P/Contents/MacOS/podcam-obs
+          mkdir -p $RUNNER_TEMP/out
+          ditto -c -k --keepParent $P $RUNNER_TEMP/out/Podcam-obs-plugin-mac.zip
+      - name: Compilar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: plugin
+        run: |
+          .github/scripts/Build-Windows.ps1 -Target x64 -Configuration RelWithDebInfo
+          Get-ChildItem -Recurse release/RelWithDebInfo | Select-Object FullName
+          Get-ChildItem -Recurse release/RelWithDebInfo -Filter *.pdb | Remove-Item
+          New-Item -ItemType Directory -Force $env:RUNNER_TEMP/out | Out-Null
+          Compress-Archive -Path release/RelWithDebInfo/podcam-obs -DestinationPath $env:RUNNER_TEMP/out/Podcam-obs-plugin-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Podcam-obs-${{ runner.os }}
+          path: ${{ runner.temp }}/out/*
+
+  obs-plugin-test:
+    # El mismo codigo del plugin en Linux: pruebas del nucleo y carga real dentro de libobs.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libobs-dev qt6-base-dev libavcodec-dev libavutil-dev cmake
+      - working-directory: podcam/obs-plugin
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build -j4
+          ctest --test-dir build --output-on-failure
+
   apple:
+    needs: [obs-plugin]
     runs-on: macos-15
     defaults:
       run:
@@ -56,10 +127,17 @@ jobs:
           test -d "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension"
           plutil -p "$APP/Contents/Info.plist" | grep -E "CFBundleShortVersionString|CFBundleVersion"
           plutil -p "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension/Contents/Info.plist" | grep -A2 CMIOExtension
+      - uses: actions/download-artifact@v4
+        with:
+          name: Podcam-obs-macOS
+          path: ${{ runner.temp }}/obs
       - name: Empaquetar DMG (Mac) e IPA (iPhone)
         run: |
           set -e
           APP="$RUNNER_TEMP/dd-mac/Build/Products/Release/Podcam.app"
+          # Plugin de OBS dentro de la app: se instala con un boton desde la pestana Salida.
+          ditto -x -k "$RUNNER_TEMP/obs/Podcam-obs-plugin-mac.zip" "$APP/Contents/Resources/"
+          codesign --force -s - "$APP/Contents/Resources/podcam-obs.plugin"
           # Firma ad-hoc (sin cuenta de Apple): permite abrir la app en Mac con Apple Silicon e Intel.
           codesign --force -s - "$APP/Contents/Library/SystemExtensions/com.podvoice.podcam.mac.camera.systemextension"
           codesign --force -s - "$APP"
@@ -104,6 +182,7 @@ jobs:
           path: podcam/android/app/build/outputs/apk/debug/app-debug.apk
 
   windows:
+    needs: [obs-plugin]
     runs-on: windows-2025
     defaults:
       run:
@@ -127,11 +206,18 @@ jobs:
           $probe = Get-ChildItem -Recurse Podcam.Probe/bin/Release -Filter Podcam.Probe.exe | Select-Object -First 1
           & $probe.FullName decode ../apple/PodcamKit/Tests/PodcamKitTests/Resources/android-sample.ts
           if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/download-artifact@v4
+        with:
+          name: Podcam-obs-Windows
+          path: ${{ runner.temp }}/obs
       - name: Publicar app
         run: |
           dotnet publish Podcam.App -c Release -o publish/Podcam --self-contained true -p:PublishSingleFile=false -p:Version=$env:VERSION
           Copy-Item native/build/Release/*.dll publish/Podcam/
           Copy-Item dist/* publish/Podcam/
+          # Plugin de OBS junto a la app: se instala con un boton desde la pestana Salida.
+          Expand-Archive "$env:RUNNER_TEMP/obs/Podcam-obs-plugin-windows.zip" -DestinationPath publish/Podcam/obs-plugin
+          if (-not (Test-Path publish/Podcam/obs-plugin/podcam-obs/bin/64bit/podcam-obs.dll)) { throw "falta el plugin de OBS" }
           Get-ChildItem publish/Podcam | Select-Object -First 50 Name
       - name: Camara virtual (registro + captura)
         run: |
@@ -158,7 +244,7 @@ jobs:
   release:
     # Publica los instaladores y latest.json (lo consultan las apps de Mac y Windows para actualizarse solas).
     if: github.ref_name == github.event.repository.default_branch || github.ref_name == 'claude/inspiring-lovelace-w9u5o4' || github.event_name == 'workflow_dispatch'
-    needs: [apple, android, windows]
+    needs: [apple, android, windows, obs-plugin-test]
     runs-on: ubuntu-latest
     concurrency: { group: podcam-release, cancel-in-progress: false }
     permissions:
@@ -182,6 +268,7 @@ jobs:
         run: |
           mkdir out
           cp art/Podcam-apple/* out/
+          cp art/Podcam-obs-macOS/*.zip art/Podcam-obs-Windows/*.zip out/
           cp art/Podcam-android-debug/*.apk out/Podcam-android.apk
           (cd art/Podcam-windows && zip -qr ../../out/Podcam-windows.zip .)
           base="https://github.com/$GH_REPO/releases/download/$TAG"
@@ -204,6 +291,8 @@ jobs:
           - **Mac:** \`Podcam-mac.dmg\` - sin firma de Apple: la primera vez abrir con clic derecho > Abrir.
           - **Windows:** \`Podcam-windows.zip\` - descomprimir y ejecutar \`instalar-camara.cmd\` una vez.
           - **Android:** \`Podcam-android.apk\`
+          - **OBS:** el plugin (fuente "Podcam" + dock) viene dentro de las apps de Mac y Windows: pestana Salida > Instalar plugin de OBS.
+            Tambien suelto: \`Podcam-obs-plugin-mac.zip\` y \`Podcam-obs-plugin-windows.zip\`.
           - **iPhone (gratis):** \`Podcam-iphone-xcode.zip\` - proyecto de Xcode: Run con tu Apple ID (instrucciones dentro).
           EOF
           if ! gh release view "$TAG" >/dev/null 2>&1; then

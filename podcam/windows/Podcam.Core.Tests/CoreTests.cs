@@ -103,6 +103,39 @@ public class CoreTests
 public class RelayTests
 {
     [Fact]
+    public void ServesFromPatAndForwardsCommands()
+    {
+        var ts = File.ReadAllBytes("android-sample.ts");
+        using var relay = new Podcam.Core.TsRelay();
+        relay.Start(0);
+        Assert.Null(relay.Error);
+        var lines = new System.Collections.Concurrent.BlockingCollection<string>();
+        relay.CommandReceived += lines.Add;
+        using var client = new System.Net.Sockets.TcpClient();
+        client.Connect(System.Net.IPAddress.Loopback, relay.BoundPort);
+        for (int i = 0; i < 100 && relay.ClientCount == 0; i++) Thread.Sleep(10);
+        Assert.Equal(1, relay.ClientCount);
+        // Alimenta en trozos que no coinciden con los paquetes.
+        for (int pos = 0; pos < ts.Length; pos += 1000) relay.Feed(ts.AsSpan(pos, Math.Min(1000, ts.Length - pos)));
+        int first = Podcam.Core.TsRelay.PatOffset(ts, 0);
+        var got = new byte[188 * 3];
+        var stream = client.GetStream();
+        stream.ReadTimeout = 3000;
+        stream.ReadExactly(got);
+        Assert.Equal(ts.AsSpan(first, got.Length).ToArray(), got);
+        // Comandos: uno valido, una linea vacia y otro partido en dos envios.
+        stream.Write("{\"cmd\":\"torch\",\"value\":true}\n\n{\"cmd\":\"zo"u8);
+        stream.Write("om\",\"value\":2}\n"u8);
+        Assert.True(lines.TryTake(out var a, 3000));
+        Assert.Equal("{\"cmd\":\"torch\",\"value\":true}", a);
+        Assert.True(lines.TryTake(out var b, 3000));
+        Assert.Equal("{\"cmd\":\"zoom\",\"value\":2}", b);
+        client.Close();
+        for (int i = 0; i < 200 && relay.ClientCount != 0; i++) Thread.Sleep(10);
+        Assert.Equal(0, relay.ClientCount);
+    }
+
+    [Fact]
     public void FindsPatAlignedToPackets()
     {
         var ts = File.ReadAllBytes("android-sample.ts");

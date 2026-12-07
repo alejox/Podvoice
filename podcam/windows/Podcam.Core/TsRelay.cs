@@ -6,7 +6,8 @@ namespace Podcam.Core;
 
 /// <summary>
 /// Reenvia el MPEG-TS del celular (en su resolucion original) a 127.0.0.1:4748 para que OBS lo abra
-/// con una "Fuente multimedia", llegue el celular por USB o por WiFi.
+/// (plugin Podcam o "Fuente multimedia"), llegue el celular por USB o por WiFi.
+/// Las lineas que escriba el cliente (comandos del dock de OBS) se entregan en <see cref="CommandReceived"/>.
 /// </summary>
 public sealed class TsRelay : IDisposable
 {
@@ -14,6 +15,7 @@ public sealed class TsRelay : IDisposable
     public static readonly string Url = $"tcp://127.0.0.1:{Port}";
     const int Packet = 188;
     const int MaxPending = 16 * 1024 * 1024;
+    const int MaxLine = 1024;
 
     sealed class Client
     {
@@ -28,15 +30,22 @@ public sealed class TsRelay : IDisposable
     TcpListener? _listener;
     int _phase;
 
+    /// <summary>Linea de comando recibida de un cliente, sin el salto de linea. Se invoca desde un hilo propio.</summary>
+    public event Action<string>? CommandReceived;
+
+    /// <summary>Puerto en el que escucha (distinto de <see cref="Port"/> solo en pruebas).</summary>
+    public int BoundPort { get; private set; }
+
     public int ClientCount => _clients.Count;
     public string? Error { get; private set; }
 
-    public void Start()
+    public void Start(int port = Port)
     {
         try
         {
-            _listener = new TcpListener(IPAddress.Loopback, Port);
+            _listener = new TcpListener(IPAddress.Loopback, port);
             _listener.Start();
+            BoundPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
             new Thread(AcceptLoop) { IsBackground = true, Name = "podcam-relay" }.Start();
         }
         catch (SocketException e) { Error = $"Salida para OBS no disponible: {e.Message}"; }
@@ -69,8 +78,12 @@ public sealed class TsRelay : IDisposable
                     chunk = data[i..];
                     c.WaitingKey = false;
                 }
-                Interlocked.Add(ref c.Pending, chunk.Length);
-                c.Queue.Add(chunk.ToArray());
+                try
+                {
+                    c.Queue.Add(chunk.ToArray());
+                    Interlocked.Add(ref c.Pending, chunk.Length);
+                }
+                catch (InvalidOperationException) { } // el cliente ya cerro
             }
         }
     }
@@ -93,7 +106,35 @@ public sealed class TsRelay : IDisposable
             var c = new Client { Socket = s };
             _clients[c] = 0;
             new Thread(() => SendLoop(c)) { IsBackground = true }.Start();
+            new Thread(() => ReceiveLoop(c)) { IsBackground = true }.Start();
         }
+    }
+
+    /// <summary>Lee lineas de comando del cliente; al cerrar el cliente, termina tambien su envio.</summary>
+    void ReceiveLoop(Client c)
+    {
+        var line = new List<byte>();
+        var buf = new byte[1024];
+        try
+        {
+            while (true)
+            {
+                int n = c.Socket.Receive(buf);
+                if (n <= 0) break;
+                for (int i = 0; i < n; i++)
+                {
+                    if (buf[i] == (byte)'\n')
+                    {
+                        if (line.Count > 0 && line.Count <= MaxLine)
+                            CommandReceived?.Invoke(System.Text.Encoding.UTF8.GetString(line.ToArray()));
+                        line.Clear();
+                    }
+                    else if (line.Count <= MaxLine) line.Add(buf[i]); // demasiado larga: se descarta al terminar
+                }
+            }
+        }
+        catch { }
+        finally { try { c.Queue.CompleteAdding(); } catch { } }
     }
 
     void SendLoop(Client c)

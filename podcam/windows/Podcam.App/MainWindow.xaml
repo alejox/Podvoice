@@ -383,9 +383,18 @@
                                            Text="Se instala una sola vez (Windows pide permiso de administrador)."/>
 
                                 <Border Height="1" Background="{StaticResource Line}" Margin="0,18,0,16"/>
-                                <TextBlock Text="OBS Y OTROS PROGRAMAS" Style="{StaticResource Section}" Margin="0,0,0,10"/>
+                                <TextBlock Text="OBS" Style="{StaticResource Section}" Margin="0,0,0,10"/>
+                                <TextBlock Text="Plugin de OBS"/>
+                                <TextBlock x:Name="ObsPluginStatus" Style="{StaticResource Note}" Margin="0,2,0,0"
+                                           Text="Agrega a OBS la fuente «Podcam» y un dock para controlar la cámara."/>
+                                <StackPanel Orientation="Horizontal" Margin="0,10,0,12">
+                                    <Button x:Name="ObsPluginButton" Content="Instalar plugin de OBS" Style="{StaticResource SmallBtn}" Height="32"
+                                            Click="InstallObsPlugin_Click"/>
+                                    <Button x:Name="ObsPluginRemove" Content="Quitar" Style="{StaticResource SmallBtn}" Height="32" Margin="6,0,0,0"
+                                            Click="RemoveObsPlugin_Click" Visibility="Collapsed"/>
+                                </StackPanel>
                                 <TextBlock Style="{StaticResource Note}"
-                                           Text="Video original, sin recomprimir. En OBS: Fuente multimedia, sin Archivo local, formato mpegts."/>
+                                           Text="OBS recibe el video original del celular, sin los ajustes de imagen. Sin plugin: Fuente multimedia, sin Archivo local, formato mpegts, con esta dirección."/>
                                 <DockPanel Margin="0,10,0,10">
                                     <Button DockPanel.Dock="Right" Content="Copiar" Style="{StaticResource SmallBtn}" Height="32" Margin="6,0,0,0"
                                             Click="CopyObsUrl_Click"/>

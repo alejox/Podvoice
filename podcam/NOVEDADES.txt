@@ -5,3 +5,4 @@ Plugin de OBS: exposición, contraste, saturación, temperatura, tinte, viñeta,
 Plugin de OBS: cambia la resolución, los fps y la calidad del celular desde el panel, sin tocar el teléfono
 Apps de Android y iPhone: aceptan el cambio de resolución y calidad desde el computador sin cortar la conexión
 Plugin de OBS: el panel deja de consultar al celular cuando está cerrado
+Plugin de OBS: si no hay celular conectado, lo busca con menos frecuencia para gastar menos

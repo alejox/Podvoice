@@ -76,14 +76,20 @@ bool Link::send(const std::string &jsonLine)
 void Link::run(Connector connector)
 {
 	std::vector<uint8_t> buf(256 * 1024);
+	int failures = 0;
 	while (!stop_.load()) {
 		std::string via;
 		const intptr_t s = connector ? connector(stop_, via) : -1;
 		if (s < 0) {
-			for (int i = 0; i < 10 && !stop_.load(); i++)
+			// Sin celular: los primeros intentos cada segundo; despues cada 3 s para no gastar de mas.
+			if (failures < 1000)
+				failures++;
+			const int waits = failures > 15 ? 30 : 10;
+			for (int i = 0; i < waits && !stop_.load(); i++)
 				std::this_thread::sleep_for(std::chrono::milliseconds(100));
 			continue;
 		}
+		failures = 0;
 		demux_.reset();
 		{
 			std::lock_guard<std::mutex> lock(mutex_);

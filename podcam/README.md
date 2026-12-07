@@ -51,7 +51,7 @@ App SwiftUI + extension de camara CoreMediaIO ("Podcam" aparece como camara en F
 
 El plugin (`obs-plugin/`) agrega a OBS una fuente nativa **Podcam** (video y audio del celular, en su
 resolucion original hasta 4K, sin recomprimir) y un dock **Podcam** para controlar la camara: trasera/frontal,
-zoom, linterna, microfono, pausa, enfoque y bloqueo de exposicion.
+zoom, linterna, microfono, pausa, enfoque (automatico, fijo o manual con deslizador) y bloqueo de exposicion.
 
 1. Descarga `Podcam-obs-plugin-mac.zip` o `Podcam-obs-plugin-windows.zip`, descomprime y ejecuta
    **Instalar en OBS** (en Mac, la primera vez: clic derecho › Abrir). Reinicia OBS.

@@ -1,8 +1,4 @@
 # Novedades de la proxima version: una por linea (las lineas con # no cuentan).
 # El plugin de OBS las muestra al avisar de la actualizacion y tambien salen en la Release.
-Plugin de OBS: avisa cuando hay una versión nueva, muestra qué cambió y se actualiza desde el panel Podcam
-Plugin de OBS: exposición, contraste, saturación, temperatura, tinte, viñeta, zoom digital, espejo y giro en el panel, con los ajustes rápidos Natural, Cálido, Estudio y B/N
-Plugin de OBS: cambia la resolución, los fps y la calidad del celular desde el panel, sin tocar el teléfono
-Apps de Android y iPhone: aceptan el cambio de resolución y calidad desde el computador sin cortar la conexión
-Plugin de OBS: el panel deja de consultar al celular cuando está cerrado
-Plugin de OBS: si no hay celular conectado, lo busca con menos frecuencia para gastar menos
+Plugin de OBS: deslizador de enfoque manual (Cerca–Lejos) en el panel; mueve el lente del celular y sigue al autofoco
+Apps de Android y iPhone: aceptan la posición de enfoque desde el computador (hay que actualizar la app del celular)

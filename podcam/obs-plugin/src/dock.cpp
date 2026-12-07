@@ -106,6 +106,28 @@ PodcamDock::PodcamDock(QWidget *parent) : QWidget(parent)
 	focusRow->addWidget(focusAuto_);
 	focusRow->addWidget(focusManual_);
 	box->addLayout(focusRow);
+	focusPosRow_ = new QWidget(controls_);
+	auto *posRow = new QHBoxLayout(focusPosRow_);
+	posRow->setContentsMargins(0, 0, 0, 0);
+	posRow->addWidget(new QLabel(QStringLiteral("Cerca"), focusPosRow_));
+	focusPos_ = new QSlider(Qt::Horizontal, focusPosRow_);
+	focusPos_->setRange(0, 100);
+	focusPos_->setToolTip(QStringLiteral("Enfoque manual: mueve el lente del celular"));
+	posRow->addWidget(focusPos_, 1);
+	posRow->addWidget(new QLabel(QStringLiteral("Lejos"), focusPosRow_));
+	focusPosRow_->hide();
+	box->addWidget(focusPosRow_);
+	focusSend_ = new QTimer(this);
+	focusSend_->setSingleShot(true);
+	focusSend_->setInterval(50);
+	connect(focusSend_, &QTimer::timeout, this, [this] {
+		const QString number = QString::number(focusPos_->value() / 100.0, 'f', 2);
+		podcam::sendCommand("{\"cmd\":\"focusPos\",\"value\":" + number.toStdString() + "}");
+	});
+	connect(focusPos_, &QSlider::valueChanged, this, [this] {
+		if (!focusSend_->isActive())
+			focusSend_->start();
+	});
 	connect(focusAuto_, &QPushButton::clicked, this, [this] { sendText("focus", "auto"); });
 	connect(focusManual_, &QPushButton::clicked, this, [this] { sendText("focus", "manual"); });
 
@@ -629,6 +651,12 @@ void PodcamDock::refresh()
 	const bool manual = st.value(QStringLiteral("focus")).toString() == QStringLiteral("manual");
 	focusAuto_->setChecked(!manual);
 	focusManual_->setChecked(manual);
+	focusPosRow_->setVisible(st.value(QStringLiteral("hasFocusPos")).toBool());
+	if (!focusPos_->isSliderDown() && !focusSend_->isActive()) {
+		// sigue al lente (tambien en automatico) sin reenviar el valor como comando
+		const QSignalBlocker block(focusPos_);
+		focusPos_->setValue(static_cast<int>(std::lround(st.value(QStringLiteral("focusPos")).toDouble() * 100)));
+	}
 	lock_->setChecked(st.value(QStringLiteral("lock")).toBool());
 	syncVideoModes(st);
 }

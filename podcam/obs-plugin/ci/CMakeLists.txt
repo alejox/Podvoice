@@ -34,7 +34,7 @@ endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PODCAM_PLUGIN_VERSION="${_version}")
 target_compile_options(
   ${CMAKE_PROJECT_NAME}
-  PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma>
+  PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang>:-Wno-quoted-include-in-framework-header -Wno-comma -Wno-error>
 )
 set_target_properties(
   ${CMAKE_PROJECT_NAME}

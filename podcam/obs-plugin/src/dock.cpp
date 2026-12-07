@@ -213,7 +213,8 @@ void PodcamDock::refresh()
 	const double minZoom = st.value(QStringLiteral("minZoom")).toDouble(1.0);
 	const double maxZoom = st.value(QStringLiteral("maxZoom")).toDouble(1.0);
 	std::vector<double> zooms;
-	for (const auto &v : st.value(QStringLiteral("zooms")).toArray())
+	const QJsonArray zoomList = st.value(QStringLiteral("zooms")).toArray();
+	for (const QJsonValue v : zoomList)
 		zooms.push_back(v.toDouble());
 	rebuildZoomButtons(zooms, zoom);
 	{

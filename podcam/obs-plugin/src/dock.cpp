@@ -117,6 +117,11 @@ PodcamDock::PodcamDock(QWidget *parent) : QWidget(parent)
 	posRow->addWidget(new QLabel(QStringLiteral("Lejos"), focusPosRow_));
 	focusPosRow_->hide();
 	box->addWidget(focusPosRow_);
+	focusHint_ = new QLabel(controls_);
+	focusHint_->setWordWrap(true);
+	focusHint_->setEnabled(false); // texto atenuado
+	focusHint_->hide();
+	box->addWidget(focusHint_);
 	focusSend_ = new QTimer(this);
 	focusSend_->setSingleShot(true);
 	focusSend_->setInterval(50);
@@ -140,6 +145,10 @@ PodcamDock::PodcamDock(QWidget *parent) : QWidget(parent)
 	root->addWidget(controls_);
 	buildImageSection(root);
 	root->addStretch(1);
+	auto *version = new QLabel(QStringLiteral("Podcam para OBS ") + QStringLiteral(PODCAM_PLUGIN_VERSION), this);
+	version->setEnabled(false);
+	version->setAlignment(Qt::AlignRight);
+	root->addWidget(version);
 
 	timer_ = new QTimer(this);
 	connect(timer_, &QTimer::timeout, this, &PodcamDock::refresh);
@@ -653,6 +662,16 @@ void PodcamDock::refresh()
 	focusAuto_->setChecked(!manual);
 	focusManual_->setChecked(manual);
 	focusPosRow_->setVisible(st.value(QStringLiteral("hasFocusPos")).toBool());
+	// Sin deslizador, decir por que: app del celular sin actualizar o camara sin enfoque manual.
+	if (!st.contains(QStringLiteral("hasFocusPos"))) {
+		focusHint_->setText(QStringLiteral("Para el deslizador de enfoque manual, actualiza la app Podcam del celular."));
+		focusHint_->show();
+	} else if (!st.value(QStringLiteral("hasFocusPos")).toBool()) {
+		focusHint_->setText(QStringLiteral("Esta cámara no permite mover el enfoque a mano."));
+		focusHint_->show();
+	} else {
+		focusHint_->hide();
+	}
 	if (!focusPos_->isSliderDown() && !focusSend_->isActive() &&
 	    (!focusTouched_.isValid() || focusTouched_.elapsed() > 800)) {
 		// sigue al lente (tambien en automatico) sin reenviar el valor como comando

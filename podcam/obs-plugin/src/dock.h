@@ -60,6 +60,7 @@ private:
 	QPushButton *focusManual_ = nullptr;
 	QWidget *focusPosRow_ = nullptr;
 	QSlider *focusPos_ = nullptr;
+	QLabel *focusHint_ = nullptr;
 	QElapsedTimer focusTouched_; // ultimo movimiento hecho aqui: un rato despues no se sigue al estado
 	QTimer *focusSend_ = nullptr; // junta los movimientos del deslizador: como mucho 20 comandos por segundo
 	QCheckBox *lock_ = nullptr;

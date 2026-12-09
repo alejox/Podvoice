@@ -154,6 +154,15 @@ final class CameraStreamer: NSObject, ObservableObject,
 
     // Hilo principal.
     private var lenses = [String: Lens]()
+    /// Camara fisica (gran angular) para el enfoque manual por posicion. La trasera normal es un dispositivo
+    /// virtual (varios lentes en uno, para tener 0,5x) y esos no dejan mover el lente a mano.
+    private var manualLenses = [String: Lens]()
+    /// Se esta usando la camara fisica de `manualLenses` (enfoque manual con deslizador).
+    private var useManualLens = false
+    private var activeLens: Lens? {
+        if useManualLens, let l = manualLenses[camera] { return l }
+        return lenses[camera]
+    }
     private var format: AVCaptureDevice.Format?
     private var wantHeight = 1080
     private var wantFps = 30
@@ -360,6 +369,7 @@ final class CameraStreamer: NSObject, ObservableObject,
             // Lente nuevo: vuelve a 1x y a los automaticos.
             zoom = 1; torch = false; focusManual = false; exposureLocked = false
             wantLens = nil; focusHoldUntil = 0
+            useManualLens = false
             refreshLens()
             pushConfig()
         case .zoom(let value):
@@ -385,6 +395,13 @@ final class CameraStreamer: NSObject, ObservableObject,
             focusManual = mode == "manual"
             // "auto" olvida la posicion pedida; "manual" fija el lente donde este (o lo deja donde ya se pidio).
             if !focusManual { wantLens = nil; focusHoldUntil = 0 }
+            if !focusManual, useManualLens {
+                // Vuelve a la camara normal (con 0,5x) y al autofoco continuo.
+                useManualLens = false
+                refreshLens()
+                pushConfig()
+                break
+            }
             let manual = focusManual
             let lens = wantLens.map { Float($0) }
             onDevice { Self.setFocus($0, manual: manual, lens: lens) }
@@ -395,7 +412,16 @@ final class CameraStreamer: NSObject, ObservableObject,
             wantLens = pos
             focusPos = Self.tidy(pos)
             focusHoldUntil = ProcessInfo.processInfo.systemUptime + 0.5
-            moveLens(Float(pos))
+            if !useManualLens, manualLenses[camera] != nil,
+               lenses[camera]?.device.isLockingFocusWithCustomLensPositionSupported != true {
+                // Primer movimiento del deslizador: pasar a la camara fisica, que si deja mover el lente.
+                // Es un cambio de camara (un corte breve); la posicion pedida viaja en la configuracion.
+                useManualLens = true
+                refreshLens()
+                pushConfig()
+            } else {
+                moveLens(Float(pos))
+            }
         case .lock(let on):
             exposureLocked = on
             onDevice { Self.setLock($0, on) }
@@ -450,7 +476,7 @@ final class CameraStreamer: NSObject, ObservableObject,
 
     // MARK: - Camaras, formatos y zoom
 
-    private var deviceZoom: CGFloat { CGFloat(zoom) * (lenses[camera]?.wideFactor ?? 1) }
+    private var deviceZoom: CGFloat { CGFloat(zoom) * (activeLens?.wideFactor ?? 1) }
 
     private static func tidy(_ v: Double) -> Double { (v * 100).rounded() / 100 }
 
@@ -459,6 +485,15 @@ final class CameraStreamer: NSObject, ObservableObject,
         if let l = Self.discover(.back) { found["back"] = l }
         if let l = Self.discover(.front) { found["front"] = l }
         lenses = found
+        var manual = [String: Lens]()
+        for (name, lens) in found where !lens.device.isLockingFocusWithCustomLensPositionSupported {
+            let position: AVCaptureDevice.Position = name == "back" ? .back : .front
+            if let d = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+               d.uniqueID != lens.device.uniqueID, d.isLockingFocusWithCustomLensPositionSupported {
+                manual[name] = Lens(device: d, wideFactor: 1, tele: nil, options: Self.options(for: d))
+            }
+        }
+        manualLenses = manual
         cameras = ["back", "front"].filter { found[$0] != nil }
         if lenses[camera] == nil, let first = cameras.first { camera = first }
     }
@@ -537,7 +572,7 @@ final class CameraStreamer: NSObject, ObservableObject,
 
     /// Recalcula lo que depende de la camara y del formato: opciones, formato activo y limites de zoom.
     private func refreshLens() {
-        guard let lens = lenses[camera] else { return }
+        guard let lens = activeLens else { return }
         options = lens.options
         let want = wantHeight
         let chosen = lens.options.first(where: { $0.height == want })
@@ -553,7 +588,8 @@ final class CameraStreamer: NSObject, ObservableObject,
         }
         hasTorch = lens.device.hasTorch
         if !hasTorch { torch = false }
-        hasFocusPos = lens.device.isLockingFocusWithCustomLensPositionSupported
+        // Tambien vale si hay una camara fisica a la que pasar al mover el deslizador.
+        hasFocusPos = lens.device.isLockingFocusWithCustomLensPositionSupported || manualLenses[camera] != nil
         if !hasFocusPos { wantLens = nil; focusHoldUntil = 0 }
         if focusHoldUntil == 0 { focusPos = Self.lensPosition(lens.device) }
 
@@ -591,7 +627,7 @@ final class CameraStreamer: NSObject, ObservableObject,
 
     /// Sigue al lente (tambien en automatico) y da salida a un focusPos retenido por el limite de envios.
     private func focusTick() {
-        guard cameraAllowed, let device = lenses[camera]?.device else { return }
+        guard cameraAllowed, let device = activeLens?.device else { return }
         if ProcessInfo.processInfo.systemUptime >= focusHoldUntil {
             let pos = Self.lensPosition(device)
             if pos != focusPos {
@@ -639,7 +675,7 @@ final class CameraStreamer: NSObject, ObservableObject,
     // MARK: - Captura (en sessionQueue)
 
     private func pushConfig() {
-        guard cameraAllowed, let lens = lenses[camera] else { return }
+        guard cameraAllowed, let lens = activeLens else { return }
         let cfg = Config(device: lens.device, format: format, fps: fps, zoomFactor: deviceZoom,
                          torch: torch, focusManual: focusManual,
                          lens: focusManual ? wantLens.map { Float($0) } : nil, locked: exposureLocked,

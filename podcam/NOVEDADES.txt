@@ -1,4 +1,3 @@
 # Novedades de la proxima version: una por linea (las lineas con # no cuentan).
 # El plugin de OBS las muestra al avisar de la actualizacion y tambien salen en la Release.
-App de iPhone: al girar el celular ya no se recrea la vista previa (se trababa al pasar de vertical a horizontal)
-App de iPhone: mientras transmite, la pantalla se queda en la orientación en la que estaba al pulsar Iniciar
+App de iPhone: el enfoque manual con deslizador ya funciona en iPhones con varias cámaras traseras (decía "esta cámara no permite mover el enfoque a mano")

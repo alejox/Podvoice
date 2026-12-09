@@ -85,6 +85,11 @@ object CameraCaps {
         val manualSensor = (c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0))
             .contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
         val lensKey = try { c.availableCaptureRequestKeys.contains(CaptureRequest.LENS_FOCUS_DISTANCE) } catch (_: Exception) { false }
+        // Diagnostico (adb logcat -s Podcam): lo que esta camara le declara a la app sobre el enfoque.
+        Log.i(Streamer.TAG, "camara $id: nivel=${c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)} af=${af.joinToString(",")} " +
+            "minFocus=${c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)} manualSensor=$manualSensor lensKey=$lensKey " +
+            "capacidades=${(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)).joinToString(",")} " +
+            "ids=${try { mgr.cameraIdList.joinToString(",") } catch (_: Exception) { "?" }}")
         Controls(
             minZoom = minOf(minZoom, 1f),
             maxZoom = maxOf(maxZoom, 1f),

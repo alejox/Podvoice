@@ -1,6 +1,4 @@
 # Novedades de la proxima version: una por linea (las lineas con # no cuentan).
 # El plugin de OBS las muestra al avisar de la actualizacion y tambien salen en la Release.
-App de iPhone: corregida la vista previa, que se veía como una línea delgada entre dos franjas negras
-App de iPhone: se puede usar en vertical o en horizontal; el video se sigue enviando en horizontal y la vista previa muestra el encuadre real
-Apps de iPhone y Android: muestran la versión instalada
-App de iPhone: al salir con la pantalla negra activa, el brillo vuelve a su nivel
+App de iPhone: al girar el celular ya no se recrea la vista previa (se trababa al pasar de vertical a horizontal)
+App de iPhone: mientras transmite, la pantalla se queda en la orientación en la que estaba al pulsar Iniciar

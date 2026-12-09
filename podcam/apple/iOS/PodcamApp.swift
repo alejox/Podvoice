@@ -3,8 +3,35 @@ import PodcamKit
 import SwiftUI
 import UIKit
 
+/// Orientaciones permitidas en cada momento (ver OrientationLock).
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    static var orientations: UIInterfaceOrientationMask = [.portrait, .landscapeRight]
+
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        Self.orientations
+    }
+}
+
+/// Mientras se transmite, la app se queda en la orientacion en la que estaba al pulsar Iniciar:
+/// girar la interfaz en plena transmision daba tirones. Al detener vuelve a seguir al celular.
+enum OrientationLock {
+    static func set(locked: Bool) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        if locked, let scene {
+            AppDelegate.orientations = scene.interfaceOrientation.isPortrait ? .portrait : .landscapeRight
+        } else {
+            AppDelegate.orientations = [.portrait, .landscapeRight]
+        }
+        for window in scene?.windows ?? [] {
+            window.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+    }
+}
+
 @main
 struct PodcamApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
     var body: some Scene {
         WindowGroup { ContentView() }
     }
@@ -71,24 +98,27 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= geo.size.height
+            // El mismo arbol de vistas en horizontal y en vertical (solo cambia la disposicion): asi la vista
+            // previa no se destruye y se vuelve a crear al girar el celular, que era lo que daba tirones.
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             ZStack {
                 Theme.bg.ignoresSafeArea()
-                if wide {
-                    // Horizontal: video a pantalla completa (en vivo) o con el panel a la derecha.
+                layout {
                     // OJO: nada de .aspectRatio(nil, ...) sobre la vista previa: con nil SwiftUI usa la proporcion
                     // "ideal" del contenido (la fila de botones) y el video quedaba en una linea entre franjas negras.
-                    HStack(spacing: 0) {
-                        previewPane
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        if !live {
-                            sidePanel
-                                .frame(width: 312)
-                                .frame(maxHeight: .infinity)
-                                .background(Theme.panel.ignoresSafeArea())
+                    // Horizontal: todo el espacio. Vertical: el encuadre 16:9 tal como se envia.
+                    previewPane(wide: wide)
+                        .frame(maxWidth: .infinity, maxHeight: wide ? .infinity : geo.size.width * 9.0 / 16.0)
+                        .clipped()
+                    if !wide { portraitStrip }
+                    if !(wide && live) {
+                        Group {
+                            if live { portraitLivePanel } else { sidePanel }
                         }
+                        .frame(width: wide ? 312 : nil)
+                        .frame(maxWidth: wide ? nil : .infinity, maxHeight: .infinity)
+                        .background(Theme.panel.ignoresSafeArea())
                     }
-                } else {
-                    portraitBody
                 }
                 if dimmed { blackScreen }
             }
@@ -107,6 +137,7 @@ struct ContentView: View {
             if dimmed { leaveBlackScreen() }
         }
         .onChange(of: streamer.isStreaming) { on in
+            OrientationLock.set(locked: on)
             pickingResolution = false
             addresses = NetworkInfo.addresses()
             if !on, dimmed { leaveBlackScreen() }
@@ -129,40 +160,25 @@ struct ContentView: View {
 
     // MARK: - Vertical
 
-    /// Celular en vertical: arriba el encuadre horizontal tal como se envia (16:9) y debajo los controles.
-    private var portraitBody: some View {
-        VStack(spacing: 0) {
-            ZStack(alignment: .topLeading) {
-                videoView
-                statusBadge.padding(10)
+    /// En vertical, debajo del video: camara, lente y el aviso de que el video va en horizontal.
+    private var portraitStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                flipButton(48)
+                zoomPill(40)
+                Spacer(minLength: 0)
             }
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    flipButton(48)
-                    zoomPill(40)
-                    Spacer(minLength: 0)
-                }
-                Text("Así se ve en el computador: el video se envía en horizontal. Gira el celular para encuadrar.")
-                    .font(.system(size: 12)).foregroundColor(Theme.secondary)
+            Text("Así se ve en el computador: el video se envía en horizontal. Gira el celular para encuadrar.")
+                .font(.system(size: 12)).foregroundColor(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let note = streamer.notice {
+                Text(note).font(.system(size: 12)).foregroundColor(Theme.soft)
                     .fixedSize(horizontal: false, vertical: true)
-                if let note = streamer.notice {
-                    Text(note).font(.system(size: 12)).foregroundColor(Theme.soft)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.bg)
-            Group {
-                if live { portraitLivePanel } else { sidePanel }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Theme.panel.ignoresSafeArea())
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// En vivo y en vertical: los mismos controles de la barra horizontal, apilados.
@@ -201,9 +217,13 @@ struct ContentView: View {
 
     // MARK: - Horizontal
 
-    private var previewPane: some View {
+    private func previewPane(wide: Bool) -> some View {
         ZStack {
-            videoView.ignoresSafeArea()
+            videoView.ignoresSafeArea(.container, edges: wide ? .all : [])
+            if !wide {
+                // En vertical solo cabe el estado; los controles van debajo del video.
+                VStack { HStack { statusBadge; Spacer(minLength: 0) }; Spacer(minLength: 0) }.padding(10)
+            } else {
             VStack(spacing: 8) {
                 // En una fila si cabe (horizontal); en vertical, una insignia debajo de la otra.
                 ViewThatFits(in: .horizontal) {
@@ -234,6 +254,7 @@ struct ContentView: View {
                 }
             }
             .padding(16)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

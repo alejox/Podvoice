@@ -561,7 +561,10 @@ class MainActivity : Activity(), StreamService.Listener {
     private fun buildReadyPanel(): View {
         val panel = vertical().apply { setPadding(dp(20), dp(18), dp(20), dp(18)) }
         val head = horizontal()
-        head.addView(label("Podcam", 20f, TEXT, true), lp(0, WRAP, 1f))
+        head.addView(label("Podcam", 20f, TEXT, true))
+        // Version instalada, para saber de un vistazo si la app esta al dia.
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty()
+        head.addView(label(if (version.isEmpty()) "" else "  v$version", 12f, MUTED), lp(0, WRAP, 1f))
         head.addView(label("Listo", 13f, MUTED))
         panel.addView(head)
 

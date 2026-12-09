@@ -1,4 +1,6 @@
 # Novedades de la proxima version: una por linea (las lineas con # no cuentan).
 # El plugin de OBS las muestra al avisar de la actualizacion y tambien salen en la Release.
-Plugin de OBS: el panel muestra su versión y explica por qué no aparece el deslizador de enfoque (app del celular sin actualizar o cámara sin enfoque manual)
-Plugin de OBS: deslizador de enfoque manual (Cerca–Lejos); necesita la app del celular 0.1.26 o posterior
+App de iPhone: corregida la vista previa, que se veía como una línea delgada entre dos franjas negras
+App de iPhone: se puede usar en vertical o en horizontal; el video se sigue enviando en horizontal y la vista previa muestra el encuadre real
+Apps de iPhone y Android: muestran la versión instalada
+App de iPhone: al salir con la pantalla negra activa, el brillo vuelve a su nivel

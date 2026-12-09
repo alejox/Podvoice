@@ -32,11 +32,12 @@ targets:
         CFBundleDisplayName: Podcam
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UIRequiresFullScreen: true
         UIStatusBarHidden: true
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeRight]
-        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeRight]
         NSCameraUsageDescription: Podcam envia la imagen de la camara a tu computador para usarla como webcam.
         NSMicrophoneUsageDescription: Podcam envia el audio del microfono a tu computador junto con el video.
         NSLocalNetworkUsageDescription: Podcam usa la red local para que tu computador encuentre el iPhone y reciba el video.

@@ -106,7 +106,11 @@ jobs:
           ffprobe -v error -count_frames -show_entries stream=codec_name,profile,width,height,nb_read_frames,sample_rate -of compact "$RUNNER_TEMP/e2e.ts"
           ffmpeg -v error -xerror -i "$RUNNER_TEMP/e2e.ts" -f null - && echo "e2e decodifica sin errores"
       - name: Generar proyecto Xcode
-        run: xcodegen
+        run: |
+          # La version queda escrita en el proyecto: quien lo abre en Xcode (iPhone) compila con la version real.
+          sed -i '' -e "s/MARKETING_VERSION: \".*\"/MARKETING_VERSION: \"$VERSION\"/" -e "s/CURRENT_PROJECT_VERSION: \".*\"/CURRENT_PROJECT_VERSION: \"$BUILD\"/" project.yml
+          grep -n "MARKETING_VERSION\|CURRENT_PROJECT_VERSION" project.yml
+          xcodegen
       - name: Compilar app iOS
         run: |
           set -o pipefail

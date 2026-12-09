@@ -31,6 +31,7 @@ struct PreviewView: UIViewRepresentable {
 
     func updateUIView(_ v: LayerView, context: Context) {
         guard let conn = v.previewLayer.connection else { return }
+        // Siempre el encuadre horizontal que se envia al computador, este como este el celular.
         if #available(iOS 17.0, *) {
             if conn.isVideoRotationAngleSupported(0) { conn.videoRotationAngle = 0 }
         } else if conn.isVideoOrientationSupported {
@@ -70,19 +71,24 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= geo.size.height
-            let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             ZStack {
                 Theme.bg.ignoresSafeArea()
-                // La vista previa conserva su identidad en los tres estados; en vivo ocupa toda la pantalla.
-                layout {
-                    previewPane
-                        .aspectRatio(wide || live ? nil : 16.0 / 9.0, contentMode: .fit)
-                    if !live {
-                        sidePanel
-                            .frame(width: wide ? 312 : nil)
-                            .frame(maxHeight: .infinity)
-                            .background(Theme.panel.ignoresSafeArea())
+                if wide {
+                    // Horizontal: video a pantalla completa (en vivo) o con el panel a la derecha.
+                    // OJO: nada de .aspectRatio(nil, ...) sobre la vista previa: con nil SwiftUI usa la proporcion
+                    // "ideal" del contenido (la fila de botones) y el video quedaba en una linea entre franjas negras.
+                    HStack(spacing: 0) {
+                        previewPane
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if !live {
+                            sidePanel
+                                .frame(width: 312)
+                                .frame(maxHeight: .infinity)
+                                .background(Theme.panel.ignoresSafeArea())
+                        }
                     }
+                } else {
+                    portraitBody
                 }
                 if dimmed { blackScreen }
             }
@@ -94,6 +100,12 @@ struct ContentView: View {
             addresses = NetworkInfo.addresses()
             streamer.prepare()
         }
+        // En vivo se esconde la barra de inicio del iPhone para no tapar los controles.
+        .persistentSystemOverlays(live ? Visibility.hidden : Visibility.automatic)
+        // Si se sale de la app con la pantalla negra, el brillo del iPhone no puede quedarse en cero.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            if dimmed { leaveBlackScreen() }
+        }
         .onChange(of: streamer.isStreaming) { on in
             pickingResolution = false
             addresses = NetworkInfo.addresses()
@@ -103,22 +115,108 @@ struct ContentView: View {
 
     // MARK: - Vista previa y controles sobre el video
 
+    /// La imagen de la camara, con zoom de pellizco.
+    private var videoView: some View {
+        PreviewView(session: streamer.session, revision: streamer.revision)
+            .gesture(MagnificationGesture()
+                .onChanged { scale in
+                    let base = pinchStart ?? streamer.zoom
+                    if pinchStart == nil { pinchStart = base }
+                    streamer.apply(.zoom(base * Double(scale)))
+                }
+                .onEnded { _ in pinchStart = nil })
+    }
+
+    // MARK: - Vertical
+
+    /// Celular en vertical: arriba el encuadre horizontal tal como se envia (16:9) y debajo los controles.
+    private var portraitBody: some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .topLeading) {
+                videoView
+                statusBadge.padding(10)
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    flipButton(48)
+                    zoomPill(40)
+                    Spacer(minLength: 0)
+                }
+                Text("Así se ve en el computador: el video se envía en horizontal. Gira el celular para encuadrar.")
+                    .font(.system(size: 12)).foregroundColor(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let note = streamer.notice {
+                    Text(note).font(.system(size: 12)).foregroundColor(Theme.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.bg)
+            Group {
+                if live { portraitLivePanel } else { sidePanel }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Theme.panel.ignoresSafeArea())
+        }
+    }
+
+    /// En vivo y en vertical: los mismos controles de la barra horizontal, apilados.
+    private var portraitLivePanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(infoText).font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.soft)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let error = streamer.errorMessage {
+                        Text(error).font(.system(size: 13)).foregroundColor(Theme.accentSoft)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    HStack(spacing: 8) {
+                        if streamer.hasTorch {
+                            pill("Linterna", on: streamer.torch) { streamer.apply(.torch(!streamer.torch)) }
+                        }
+                        pill(streamer.mic ? "Micrófono: activo" : "Micrófono: silenciado") { streamer.apply(.mic(!streamer.mic)) }
+                        Spacer(minLength: 0)
+                    }
+                    HStack(spacing: 8) {
+                        if streamer.paused {
+                            pill("Reanudar video") { streamer.apply(.pause(false)) }
+                        }
+                        pill("Pantalla negra") { enterBlackScreen() }
+                        Spacer(minLength: 0)
+                    }
+                    Text("Podcam " + Self.versionText).font(.system(size: 11)).foregroundColor(Theme.secondary)
+                }
+            }
+            bigButton("Detener", primary: true) { streamer.stop() }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+    }
+
+    // MARK: - Horizontal
+
     private var previewPane: some View {
         ZStack {
-            PreviewView(session: streamer.session, revision: streamer.revision)
-                .ignoresSafeArea()
-                .gesture(MagnificationGesture()
-                    .onChanged { scale in
-                        let base = pinchStart ?? streamer.zoom
-                        if pinchStart == nil { pinchStart = base }
-                        streamer.apply(.zoom(base * Double(scale)))
-                    }
-                    .onEnded { _ in pinchStart = nil })
+            videoView.ignoresSafeArea()
             VStack(spacing: 8) {
-                HStack(alignment: .top, spacing: 8) {
-                    statusBadge
-                    Spacer(minLength: 0)
-                    if live { infoBadge }
+                // En una fila si cabe (horizontal); en vertical, una insignia debajo de la otra.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 8) {
+                        statusBadge
+                        Spacer(minLength: 8)
+                        if live { infoBadge }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        statusBadge
+                        if live { infoBadge }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let note = streamer.notice { badge { Text(note).font(.system(size: 13)) } }
                 if streamer.isStreaming, let error = streamer.errorMessage {
@@ -129,8 +227,8 @@ struct ContentView: View {
                     liveControls
                 } else {
                     HStack(spacing: 8) {
-                        flipButton(44)
-                        zoomPill(36)
+                        flipButton(48)
+                        zoomPill(40)
                         Spacer(minLength: 0)
                     }
                 }
@@ -371,8 +469,12 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Podcam").font(.system(size: 20, weight: .bold))
+                Text(Self.versionText).font(.system(size: 12)).foregroundColor(Theme.secondary)
                 Spacer()
-                Text("Listo").font(.system(size: 13)).foregroundColor(Theme.secondary)
+                HStack(spacing: 6) {
+                    Circle().fill(Theme.green).frame(width: 7, height: 7)
+                    Text("Listo").font(.system(size: 13)).foregroundColor(Theme.secondary)
+                }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -422,6 +524,12 @@ struct ContentView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 18)
     }
+
+    /// "v0.1.28": la version con la que se compilo la app.
+    static let versionText: String = {
+        let v = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        return v.isEmpty ? "" : "v" + v
+    }()
 
     private var resolutionDetail: String {
         guard let o = streamer.option else { return "Sin cámara" }
@@ -515,6 +623,7 @@ struct ContentView: View {
                     Text("No bloquees el iPhone ni cambies de app: iOS apaga la cámara. Al volver a Podcam, el computador se reconecta solo.")
                         .font(.system(size: 11)).foregroundColor(Theme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Text("Podcam " + Self.versionText).font(.system(size: 11)).foregroundColor(Theme.secondary)
                 }
             }
             bigButton("Detener", primary: false) { streamer.stop() }
